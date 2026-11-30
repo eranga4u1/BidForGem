@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Inject,
   Param,
   Patch,
@@ -29,6 +30,7 @@ export class GemsController {
   }
 
   @Get()
+  @Header("Cache-Control", "private, no-store")
   @UseGuards(OptionalAuthGuard)
   async list(@CurrentUser() user: PublicUser | null, @Query() query: unknown) {
     return unwrap(await this.gems.list(user?.id ?? null, query));
@@ -41,6 +43,7 @@ export class GemsController {
   }
 
   @Get(":id")
+  @Header("Cache-Control", "private, no-store")
   @UseGuards(OptionalAuthGuard)
   async get(@CurrentUser() user: PublicUser | null, @Param("id") id: string) {
     return unwrap(await this.gems.get(user?.id ?? null, id));

@@ -13,9 +13,17 @@ import {
 } from "@gem/contracts";
 import type { ZodError } from "zod";
 import { resolvePostingFee } from "../billing/posting-fee.js";
-import { auctions, bids, gems, media, users, type Gem } from "../db/schema.js";
+import { auctions, bids, gems, media, users } from "../db/schema.js";
 import type { SettingsService } from "../settings/settings-service.js";
-import { isDeleted, isGemLocked, loadGem, readyMedia, type Db } from "./access.js";
+import {
+  gemVisibleTo,
+  isDeleted,
+  isGemLocked,
+  loadGem,
+  loadVisibleGem,
+  readyMedia,
+  type Db,
+} from "./access.js";
 import { toPublicGem } from "./mappers.js";
 
 type Issues = ZodError["issues"];
@@ -67,13 +75,6 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
   const { db } = deps;
   const now = deps.now ?? (() => new Date());
 
-  /** A gem is visible if it exists, is not deleted, and (if draft) owned by viewer. */
-  function visibleTo(gem: Gem, viewerId: string | null): boolean {
-    if (isDeleted(gem)) return false;
-    if (gem.status === "draft") return gem.sellerId === viewerId;
-    return true;
-  }
-
   /** The seller's name and set contact numbers (primary first). */
   async function loadSeller(sellerId: string): Promise<{ name: string; phones: string[] } | null> {
     const [row] = await db
@@ -112,8 +113,8 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
     },
 
     async get(viewerId, gemId) {
-      const gem = await loadGem(db, gemId);
-      if (!gem || !visibleTo(gem, viewerId)) return { ok: false, reason: "NOT_FOUND" };
+      const gem = await loadVisibleGem(db, gemId, viewerId);
+      if (!gem) return { ok: false, reason: "NOT_FOUND" };
       const [mediaRows, seller] = await Promise.all([
         readyMedia(db, gemId),
         loadSeller(gem.sellerId),
@@ -216,7 +217,7 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
         return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
       const f = parsed.data;
 
-      const conditions = [isNull(gems.deletedAt), ne(gems.status, "draft")];
+      const conditions = [gemVisibleTo(db, viewerId), ne(gems.status, "draft")];
       if (f.status && f.status !== "draft") conditions.push(eq(gems.status, f.status));
       if (f.type) conditions.push(eq(gems.type, f.type));
       if (f.color) conditions.push(eq(gems.color, f.color));
@@ -252,8 +253,6 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
       }
 
       const items = rows.map((r) => toPublicGem(r, mediaByGem.get(r.id) ?? []));
-      // `viewerId` reserved for future per-viewer visibility; drafts already excluded.
-      void viewerId;
       return { ok: true, items, limit: f.limit, offset: f.offset };
     },
 

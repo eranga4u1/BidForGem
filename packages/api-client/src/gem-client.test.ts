@@ -116,6 +116,30 @@ describe("refresh failure", () => {
     expect(clearCount).toBe(1);
     await expect(storage.getRefreshToken()).resolves.toBeNull();
   });
+
+  it("replays public auction reads anonymously when a saved session expires", async () => {
+    const fetchMock = vi.fn((input: string | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/auth/login")) {
+        return Promise.resolve(jsonResponse(session("expired", "revoked")));
+      }
+      if (url.endsWith("/auth/refresh") || bearer(init) === "Bearer expired") {
+        return Promise.resolve(
+          jsonResponse({ error: { code: "TOKEN_EXPIRED", message: "Expired" } }, 401),
+        );
+      }
+      return Promise.resolve(jsonResponse({ ok: true, auction: auctionFixture() }));
+    });
+    const api = createGemApiClient({
+      baseUrl: "https://api.test",
+      storage: createMemoryTokenStorage(null),
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    await api.auth.login({ email: "ada@example.com", password: "x" });
+    await expect(api.auctions.get(UUID)).resolves.toMatchObject({ id: UUID });
+    expect(bearer(fetchMock.mock.calls[1]?.[1])).toBe("Bearer expired");
+    expect(bearer(fetchMock.mock.calls[3]?.[1])).toBeUndefined();
+  });
 });
 
 describe("response schema validation", () => {

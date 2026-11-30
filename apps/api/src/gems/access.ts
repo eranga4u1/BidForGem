@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, ne, notExists, or, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { Schema } from "../db/client.js";
 import { auctions, bids, gems, media, type Gem, type Media } from "../db/schema.js";
@@ -13,6 +13,41 @@ export async function loadGem(db: Db, gemId: string): Promise<Gem | null> {
 
 export function isDeleted(gem: Gem): boolean {
   return gem.deletedAt !== null;
+}
+
+/** An unsold listing is private until it has a replacement auction. */
+export function gemVisibleTo(db: Db, viewerId: string | null): SQL | undefined {
+  const endedUnsold = db
+    .select({ id: auctions.id })
+    .from(auctions)
+    .where(and(eq(auctions.gemId, gems.id), eq(auctions.status, "closed")));
+  const publiclyListed = db
+    .select({ id: auctions.id })
+    .from(auctions)
+    .where(
+      and(eq(auctions.gemId, gems.id), inArray(auctions.status, ["scheduled", "active", "sold"])),
+    );
+  const publicListing = and(
+    ne(gems.status, "draft"),
+    or(notExists(endedUnsold), exists(publiclyListed)),
+  );
+  return and(
+    isNull(gems.deletedAt),
+    viewerId ? or(eq(gems.sellerId, viewerId), publicListing) : publicListing,
+  );
+}
+
+export async function loadVisibleGem(
+  db: Db,
+  gemId: string,
+  viewerId: string | null,
+): Promise<Gem | null> {
+  const [row] = await db
+    .select()
+    .from(gems)
+    .where(and(eq(gems.id, gemId), gemVisibleTo(db, viewerId)))
+    .limit(1);
+  return row ?? null;
 }
 
 /** Ready (completed) media for a gem — pending uploads are never included. */

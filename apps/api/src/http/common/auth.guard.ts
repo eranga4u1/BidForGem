@@ -29,7 +29,7 @@ export class AuthGuard implements CanActivate {
   }
 }
 
-/** Attaches the user when a valid token is present, but never blocks the request. */
+/** Allows anonymous reads and lets a client refresh an expired session. */
 @Injectable()
 export class OptionalAuthGuard implements CanActivate {
   constructor(
@@ -44,6 +44,7 @@ export class OptionalAuthGuard implements CanActivate {
       req.headers.authorization,
     );
     if (result.ok) req.user = result.user;
+    else if (result.reason === "TOKEN_EXPIRED") throw httpForReason(result.reason);
     return true;
   }
 }

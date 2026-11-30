@@ -1,4 +1,14 @@
-import { Body, Controller, Delete, Get, Inject, Param, Post, UseGuards } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  Inject,
+  Param,
+  Post,
+  UseGuards,
+} from "@nestjs/common";
 import type { PublicUser } from "@gem/contracts";
 import type { MediaService } from "../../gems/media-service.js";
 import { AuthGuard, OptionalAuthGuard } from "../common/auth.guard.js";
@@ -41,6 +51,7 @@ export class MediaController {
   }
 
   @Get(":mediaId/url")
+  @Header("Cache-Control", "private, no-store")
   @UseGuards(OptionalAuthGuard)
   async readUrl(
     @CurrentUser() user: PublicUser | null,

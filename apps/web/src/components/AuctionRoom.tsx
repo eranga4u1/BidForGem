@@ -51,6 +51,7 @@ export function AuctionRoom({
   const [placing, setPlacing] = useState(false);
   const [bidError, setBidError] = useState<string | null>(null);
   const [outbid, setOutbid] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
 
   const ended =
     auction.status === "closed" || auction.status === "sold" || auction.status === "canceled";
@@ -67,8 +68,8 @@ export function AuctionRoom({
       ]);
       setAuction(a);
       setHistory(h.items);
-    } catch {
-      /* transient; next event or reconnect will re-sync */
+    } catch (error) {
+      if (error instanceof GemApiError && error.status === 404) setUnavailable(true);
     }
   }, [auction.id]);
 
@@ -137,6 +138,10 @@ export function AuctionRoom({
     } finally {
       setPlacing(false);
     }
+  }
+
+  if (unavailable || (auction.status === "closed" && !isSeller)) {
+    return <div className="error">This auction is no longer available.</div>;
   }
 
   return (

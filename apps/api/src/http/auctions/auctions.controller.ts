@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Inject, Param, Post, Query, Req, UseGuards } from "@nestjs/common";
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Inject,
+  Param,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from "@nestjs/common";
 import { eq } from "drizzle-orm";
 import type { Request } from "express";
 import { placeBidInputSchema, type PublicUser } from "@gem/contracts";
@@ -8,7 +19,7 @@ import type { RateLimiter } from "../../auth/rate-limit.js";
 import { placeBid } from "../../bidding/place-bid.js";
 import { auctions, bids } from "../../db/schema.js";
 import type { Db } from "../../gems/access.js";
-import { AuthGuard } from "../common/auth.guard.js";
+import { AuthGuard, OptionalAuthGuard } from "../common/auth.guard.js";
 import { CurrentUser } from "../common/current-user.decorator.js";
 import { httpForReason } from "../common/error-envelope.js";
 import { unwrap } from "../common/respond.js";
@@ -36,8 +47,10 @@ export class AuctionsController {
   }
 
   @Get()
-  async list(@Query() query: unknown) {
-    return unwrap(await this.auctions.list(query));
+  @Header("Cache-Control", "private, no-store")
+  @UseGuards(OptionalAuthGuard)
+  async list(@CurrentUser() user: PublicUser | null, @Query() query: unknown) {
+    return unwrap(await this.auctions.list(query, user?.id ?? null));
   }
 
   @Get("my-bids")
@@ -47,13 +60,21 @@ export class AuctionsController {
   }
 
   @Get(":id")
-  async get(@Param("id") id: string) {
-    return unwrap(await this.auctions.get(id));
+  @Header("Cache-Control", "private, no-store")
+  @UseGuards(OptionalAuthGuard)
+  async get(@CurrentUser() user: PublicUser | null, @Param("id") id: string) {
+    return unwrap(await this.auctions.get(id, user?.id ?? null));
   }
 
   @Get(":id/bids")
-  async history(@Param("id") id: string, @Query() query: unknown) {
-    return unwrap(await this.auctions.bidHistory(id, query));
+  @Header("Cache-Control", "private, no-store")
+  @UseGuards(OptionalAuthGuard)
+  async history(
+    @CurrentUser() user: PublicUser | null,
+    @Param("id") id: string,
+    @Query() query: unknown,
+  ) {
+    return unwrap(await this.auctions.bidHistory(id, query, user?.id ?? null));
   }
 
   @Post(":id/cancel")

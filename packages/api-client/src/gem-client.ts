@@ -243,7 +243,10 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
 
     // The token we sent was rejected — refresh once (single-flight) and replay.
     if (res.status === 401 && auth !== "none" && tokenToSend !== null) {
-      const refreshed = await ensureRefreshed(); // throws UnauthenticatedError on failure
+      const refreshed = await ensureRefreshed().catch((error: unknown) => {
+        if (auth === "required") throw error;
+        return null;
+      });
       res = await send(method, spec.path, spec.query, spec.body, refreshed, spec.signal);
     }
 
@@ -363,6 +366,7 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
           path: "/gems",
           query: filter,
           schema: gemListResponseSchema,
+          auth: "optional",
           signal: opts?.signal,
         }).then(page),
       // Send the token when present so an owner can read their own draft; an
@@ -459,12 +463,14 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
           path: "/auctions",
           query: filter,
           schema: auctionListResponseSchema,
+          auth: "optional",
           signal: opts?.signal,
         }).then(page),
       get: (id, opts) =>
         request({
           path: `/auctions/${id}`,
           schema: auctionResponseSchema,
+          auth: "optional",
           signal: opts?.signal,
         }).then((r) => r.auction),
       create: (input, opts) =>
@@ -489,6 +495,7 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
           path: `/auctions/${id}/bids`,
           query,
           schema: bidHistoryResponseSchema,
+          auth: "optional",
           signal: opts?.signal,
         }).then(page),
       placeBid: (id, amount, opts) =>

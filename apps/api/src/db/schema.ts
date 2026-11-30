@@ -131,6 +131,7 @@ export const auctions = pgTable(
     check("auctions_anti_snipe_window_nonneg", sql`${t.antiSnipeWindowSeconds} >= 0`),
     check("auctions_anti_snipe_extend_nonneg", sql`${t.antiSnipeExtendSeconds} >= 0`),
     index("auctions_status_end_at_idx").on(t.status, t.endAt),
+    index("auctions_gem_status_idx").on(t.gemId, t.status),
   ],
 );
 

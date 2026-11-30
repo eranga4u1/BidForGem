@@ -4,7 +4,8 @@ import { io, type Socket } from "socket.io-client";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AuctionExtendedEvent, BidPlacedEvent } from "@gem/contracts";
-import { auctions, bids } from "../db/schema.js";
+import { closeAuction } from "../auctions/close-auction.js";
+import { auctions, bids, media } from "../db/schema.js";
 import { insertAuction, insertGem, type AuctionOverrides } from "../test/harness.js";
 import { makeTestApi, type TestApi } from "../test/nest-app.js";
 
@@ -94,6 +95,84 @@ describe("API e2e (HTTP + Socket.IO)", () => {
     const res = await http().get("/health");
     expect(res.status).toBe(200);
     expect((res.body as { status: string }).status).toBe("ok");
+  });
+
+  it("makes an unsold auction and its listing seller-only, then makes only the repost public", async () => {
+    const seller = await register();
+    const buyer = await register();
+    const gem = await insertGem(api.db, seller.id, { status: "active" });
+    const now = Date.now();
+    const previous = await insertAuction(api.db, gem.id, {
+      status: "active",
+      startAt: new Date(now - 7_200_000),
+      endAt: new Date(now - 3_600_000),
+      reservePrice: 5000,
+      highestBid: 1500,
+      highestBidderId: buyer.id,
+    });
+    await api.db.insert(bids).values({ auctionId: previous.id, bidderId: buyer.id, amount: 1500 });
+    const [photo] = await api.db
+      .insert(media)
+      .values({
+        gemId: gem.id,
+        type: "photo",
+        mime: "image/png",
+        size: 100,
+        status: "ready",
+        storageKey: `photo-for-${gem.id}`,
+        url: "https://images.example.test/gem.png",
+      })
+      .returning();
+    if (!photo) throw new Error("Photo setup failed");
+
+    expect(await closeAuction(api.db, previous.id)).toMatchObject({ ok: true, outcome: "closed" });
+
+    const get = (path: string, token?: string) => {
+      const result = http().get(path);
+      return token ? result.set("authorization", `Bearer ${token}`) : result;
+    };
+    const auctionPath = `/auctions/${previous.id}`;
+    const gemPath = `/gems/${gem.id}`;
+    const paths = [auctionPath, `${auctionPath}/bids`, gemPath, `${gemPath}/media/${photo.id}/url`];
+    for (const path of paths) {
+      expect((await get(path)).status).toBe(404);
+      expect((await get(path, buyer.token)).status).toBe(404);
+      expect((await get(path, seller.token)).status).toBe(200);
+    }
+    const ownerHistory = await get(`${auctionPath}/bids`, seller.token);
+    expect(ownerHistory.body.items).toMatchObject([{ amount: 1500 }]);
+    expect(ownerHistory.headers["cache-control"]).toContain("no-store");
+    const oldList = `/auctions?state=ended&gemId=${gem.id}`;
+    expect((await get(oldList)).body.items).toEqual([]);
+    expect((await get(oldList, buyer.token)).body.items).toEqual([]);
+    expect((await get("/gems", buyer.token)).body.items).not.toContainEqual(
+      expect.objectContaining({ id: gem.id }),
+    );
+    expect((await get("/auctions/my-bids", buyer.token)).body.items).not.toContainEqual(
+      expect.objectContaining({ auctionId: previous.id }),
+    );
+    expect((await get("/gems/mine", seller.token)).body.items).toContainEqual(
+      expect.objectContaining({ auction: expect.objectContaining({ id: previous.id }) }),
+    );
+
+    const reposted = await http()
+      .post("/auctions")
+      .set("authorization", `Bearer ${seller.token}`)
+      .send({
+        gemId: gem.id,
+        startPrice: 800,
+        minIncrement: 100,
+        durationSeconds: 3600,
+        currency: "LKR",
+      });
+    expect(reposted.status).toBe(201);
+    const publicAuctions = await get(`/auctions?gemId=${gem.id}`);
+    expect(publicAuctions.body.items).toMatchObject([
+      { id: reposted.body.auction.id, status: "active", bidCount: 0 },
+    ]);
+    expect((await get(gemPath)).status).toBe(200);
+    expect((await get(auctionPath)).status).toBe(404);
+    expect((await get(auctionPath, seller.token)).status).toBe(200);
   });
 
   it("rejects an unauthenticated bid with 401 before reaching placeBid", async () => {

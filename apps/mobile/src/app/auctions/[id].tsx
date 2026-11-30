@@ -43,8 +43,9 @@ export default function AuctionScreen(): React.ReactElement {
       setGem(g);
       setHistory(h.items);
       setPageState("ready");
-    } catch {
-      setPageState((prev) => (prev === "ready" ? "ready" : "error"));
+    } catch (error) {
+      const unavailable = error instanceof GemApiError && error.status === 404;
+      setPageState((prev) => (!unavailable && prev === "ready" ? "ready" : "error"));
     }
   }, [id]);
 
@@ -89,7 +90,12 @@ export default function AuctionScreen(): React.ReactElement {
 
   if (pageState === "loading") return <AuctionSkeleton />;
 
-  if (pageState === "error" || !auction || !gem) {
+  if (
+    pageState === "error" ||
+    !auction ||
+    !gem ||
+    (auction.status === "closed" && user?.id !== gem.sellerId)
+  ) {
     return (
       <View style={styles.screen}>
         <EmptyState

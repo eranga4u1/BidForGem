@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import {
   auctionFilterSchema,
   bidHistoryQuerySchema,
@@ -10,7 +10,7 @@ import {
 } from "@gem/contracts";
 import type { ZodError } from "zod";
 import { auctions, bids, gems, media, users } from "../db/schema.js";
-import { isDeleted, loadGem, type Db } from "../gems/access.js";
+import { gemVisibleTo, isDeleted, loadGem, type Db } from "../gems/access.js";
 import { toBidHistoryItem, toPublicAuction } from "./mappers.js";
 
 type Issues = ZodError["issues"];
@@ -69,10 +69,14 @@ export type MyBidsResult =
 
 export interface AuctionsService {
   create(sellerId: string, input: unknown): Promise<CreateAuctionResult>;
-  get(auctionId: string): Promise<GetAuctionResult>;
-  list(filters: unknown): Promise<ListAuctionsResult>;
+  get(auctionId: string, viewerId?: string | null): Promise<GetAuctionResult>;
+  list(filters: unknown, viewerId?: string | null): Promise<ListAuctionsResult>;
   cancel(sellerId: string, auctionId: string): Promise<CancelAuctionResult>;
-  bidHistory(auctionId: string, query: unknown): Promise<BidHistoryResult>;
+  bidHistory(
+    auctionId: string,
+    query: unknown,
+    viewerId?: string | null,
+  ): Promise<BidHistoryResult>;
   listMyBids(userId: string, query: unknown): Promise<MyBidsResult>;
 }
 
@@ -85,6 +89,14 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
 
   const countBids = (auctionId: string): Promise<number> =>
     db.$count(bids, eq(bids.auctionId, auctionId));
+
+  const auctionVisibleTo = (viewerId: string | null): SQL | undefined => {
+    const publicAuction = ne(auctions.status, "closed");
+    return and(
+      gemVisibleTo(db, viewerId),
+      viewerId ? or(publicAuction, eq(gems.sellerId, viewerId)) : publicAuction,
+    );
+  };
 
   return {
     async create(sellerId, rawInput) {
@@ -160,20 +172,25 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
       });
     },
 
-    async get(auctionId) {
-      const [row] = await db.select().from(auctions).where(eq(auctions.id, auctionId)).limit(1);
+    async get(auctionId, viewerId = null) {
+      const [row] = await db
+        .select({ auction: auctions })
+        .from(auctions)
+        .innerJoin(gems, eq(gems.id, auctions.gemId))
+        .where(and(eq(auctions.id, auctionId), auctionVisibleTo(viewerId)))
+        .limit(1);
       if (!row) return { ok: false, reason: "NOT_FOUND" };
-      return { ok: true, auction: toPublicAuction(row, await countBids(auctionId)) };
+      return { ok: true, auction: toPublicAuction(row.auction, await countBids(auctionId)) };
     },
 
-    async list(rawFilters) {
+    async list(rawFilters, viewerId = null) {
       const parsed = auctionFilterSchema.safeParse(rawFilters ?? {});
       if (!parsed.success) {
         return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
       }
       const f = parsed.data;
 
-      const conditions = [];
+      const conditions = [auctionVisibleTo(viewerId)];
       if (f.status) conditions.push(eq(auctions.status, f.status));
       if (f.state === "live") conditions.push(eq(auctions.status, "active"));
       else if (f.state === "ended") conditions.push(inArray(auctions.status, [...ENDED_STATUSES]));
@@ -187,7 +204,7 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
         .select({ auction: auctions })
         .from(auctions)
         .innerJoin(gems, eq(gems.id, auctions.gemId))
-        .where(conditions.length > 0 ? and(...conditions) : undefined)
+        .where(and(...conditions))
         .orderBy(orderBy)
         .limit(f.limit)
         .offset(f.offset);
@@ -218,7 +235,7 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
       return { ok: true, auction: toPublicAuction(updated, 0) };
     },
 
-    async bidHistory(auctionId, rawQuery) {
+    async bidHistory(auctionId, rawQuery, viewerId = null) {
       const parsed = bidHistoryQuerySchema.safeParse(rawQuery ?? {});
       if (!parsed.success) {
         return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
@@ -226,7 +243,8 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
       const [auction] = await db
         .select({ id: auctions.id })
         .from(auctions)
-        .where(eq(auctions.id, auctionId))
+        .innerJoin(gems, eq(gems.id, auctions.gemId))
+        .where(and(eq(auctions.id, auctionId), auctionVisibleTo(viewerId)))
         .limit(1);
       if (!auction) return { ok: false, reason: "NOT_FOUND" };
 
@@ -279,7 +297,7 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
         .from(bids)
         .innerJoin(auctions, eq(auctions.id, bids.auctionId))
         .innerJoin(gems, eq(gems.id, auctions.gemId))
-        .where(eq(bids.bidderId, userId))
+        .where(and(eq(bids.bidderId, userId), auctionVisibleTo(userId)))
         .groupBy(auctions.id, gems.id)
         .orderBy(desc(sql`max(${bids.createdAt})`))
         .limit(limit)

@@ -11,7 +11,7 @@ import {
 import type { ZodError } from "zod";
 import { media } from "../db/schema.js";
 import type { StorageProvider, StorageVisibility } from "../storage/provider.js";
-import { isDeleted, loadGem, type Db } from "./access.js";
+import { isDeleted, loadGem, loadVisibleGem, type Db } from "./access.js";
 import { toPublicMedia } from "./mappers.js";
 
 type Issues = ZodError["issues"];
@@ -179,11 +179,8 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
     },
 
     async getReadUrl(viewerId, gemId, mediaId) {
-      const gem = await loadGem(db, gemId);
-      if (!gem || isDeleted(gem)) return { ok: false, reason: "NOT_FOUND" };
-      if (gem.status === "draft" && gem.sellerId !== viewerId) {
-        return { ok: false, reason: "NOT_FOUND" };
-      }
+      const gem = await loadVisibleGem(db, gemId, viewerId);
+      if (!gem) return { ok: false, reason: "NOT_FOUND" };
 
       const [row] = await db
         .select()

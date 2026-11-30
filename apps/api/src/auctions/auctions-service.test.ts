@@ -117,7 +117,7 @@ describe("AuctionsService", () => {
         bidCount: 0,
       });
       expect(posted?.auction.id).not.toBe(previous.id);
-      expect(await service.get(previous.id)).toMatchObject({
+      expect(await service.get(previous.id, sellerId)).toMatchObject({
         ok: true,
         auction: { status: "closed", highestBid: 1500, bidCount: 1 },
       });
@@ -308,10 +308,8 @@ describe("AuctionsService", () => {
       await insertAuction(db, gem.id, { status: "closed" });
       const live = await insertAuction(db, gem.id, { status: "active" });
 
-      // Both auctions belong to the gem...
-      const all = await service.list({ gemId: gem.id });
+      const all = await service.list({ gemId: gem.id }, sellerId);
       expect(all.ok && all.items).toHaveLength(2);
-      // ...but the live filter isolates the non-terminal one.
       const res = await service.list({ gemId: gem.id, status: "active" });
       expect(res.ok).toBe(true);
       if (!res.ok) return;
