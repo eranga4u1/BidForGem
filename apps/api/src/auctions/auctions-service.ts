@@ -15,8 +15,8 @@ import { toBidHistoryItem, toPublicAuction } from "./mappers.js";
 
 type Issues = ZodError["issues"];
 
-/** Ended statuses used by the coarse `state=ended` browse filter. */
-const ENDED_STATUSES = ["closed", "sold", "canceled"] as const;
+/** Ended auctions that appear in marketplace browse. */
+const ENDED_STATUSES = ["sold", "canceled"] as const;
 
 /** The signed-in user's standing in an auction, from its status + winner. */
 function bidOutcome(
@@ -70,7 +70,7 @@ export type MyBidsResult =
 export interface AuctionsService {
   create(sellerId: string, input: unknown): Promise<CreateAuctionResult>;
   get(auctionId: string, viewerId?: string | null): Promise<GetAuctionResult>;
-  list(filters: unknown, viewerId?: string | null): Promise<ListAuctionsResult>;
+  list(filters: unknown): Promise<ListAuctionsResult>;
   cancel(sellerId: string, auctionId: string): Promise<CancelAuctionResult>;
   bidHistory(
     auctionId: string,
@@ -183,14 +183,14 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
       return { ok: true, auction: toPublicAuction(row.auction, await countBids(auctionId)) };
     },
 
-    async list(rawFilters, viewerId = null) {
+    async list(rawFilters) {
       const parsed = auctionFilterSchema.safeParse(rawFilters ?? {});
       if (!parsed.success) {
         return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
       }
       const f = parsed.data;
 
-      const conditions = [auctionVisibleTo(viewerId)];
+      const conditions = [auctionVisibleTo(null)];
       if (f.status) conditions.push(eq(auctions.status, f.status));
       if (f.state === "live") conditions.push(eq(auctions.status, "active"));
       else if (f.state === "ended") conditions.push(inArray(auctions.status, [...ENDED_STATUSES]));

@@ -30,10 +30,9 @@ export class GemsController {
   }
 
   @Get()
-  @Header("Cache-Control", "private, no-store")
-  @UseGuards(OptionalAuthGuard)
-  async list(@CurrentUser() user: PublicUser | null, @Query() query: unknown) {
-    return unwrap(await this.gems.list(user?.id ?? null, query));
+  @Header("Cache-Control", "no-store")
+  async list(@Query() query: unknown) {
+    return unwrap(await this.gems.list(query));
   }
 
   @Get("mine")

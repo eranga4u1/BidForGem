@@ -160,13 +160,13 @@ describe("GemsService", () => {
       await service.publish(sellerId, b.gem.id);
       await createDraft(); // stays draft
 
-      const all = await service.list(null, {});
+      const all = await service.list({});
       expect(all.ok && all.items.length).toBe(2);
 
-      const rubies = await service.list(null, { type: "ruby" });
+      const rubies = await service.list({ type: "ruby" });
       expect(rubies.ok && rubies.items.map((g) => g.title)).toEqual(["A"]);
 
-      const big = await service.list(null, { caratMin: 3 });
+      const big = await service.list({ caratMin: 3 });
       expect(big.ok && big.items.map((g) => g.title)).toEqual(["B"]);
     });
   });

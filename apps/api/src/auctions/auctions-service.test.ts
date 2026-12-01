@@ -308,8 +308,8 @@ describe("AuctionsService", () => {
       await insertAuction(db, gem.id, { status: "closed" });
       const live = await insertAuction(db, gem.id, { status: "active" });
 
-      const all = await service.list({ gemId: gem.id }, sellerId);
-      expect(all.ok && all.items).toHaveLength(2);
+      const all = await service.list({ gemId: gem.id });
+      expect(all.ok && all.items.map((auction) => auction.id)).toEqual([live.id]);
       const res = await service.list({ gemId: gem.id, status: "active" });
       expect(res.ok).toBe(true);
       if (!res.ok) return;

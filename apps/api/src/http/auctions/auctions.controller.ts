@@ -47,10 +47,9 @@ export class AuctionsController {
   }
 
   @Get()
-  @Header("Cache-Control", "private, no-store")
-  @UseGuards(OptionalAuthGuard)
-  async list(@CurrentUser() user: PublicUser | null, @Query() query: unknown) {
-    return unwrap(await this.auctions.list(query, user?.id ?? null));
+  @Header("Cache-Control", "no-store")
+  async list(@Query() query: unknown) {
+    return unwrap(await this.auctions.list(query));
   }
 
   @Get("my-bids")

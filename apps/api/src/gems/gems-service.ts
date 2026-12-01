@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import {
   caratMilliFromCarat,
   createGemInputSchema,
@@ -60,7 +60,7 @@ export interface GemsService {
   update(sellerId: string, gemId: string, input: unknown): Promise<UpdateGemResult>;
   remove(sellerId: string, gemId: string): Promise<DeleteGemResult>;
   publish(sellerId: string, gemId: string): Promise<PublishGemResult>;
-  list(viewerId: string | null, filters: unknown): Promise<ListGemsResult>;
+  list(filters: unknown): Promise<ListGemsResult>;
   listMine(sellerId: string, filters: unknown): Promise<ListMineResult>;
 }
 
@@ -211,13 +211,13 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
       return { ok: true, gem: toPublicGem(updated, mediaRows) };
     },
 
-    async list(viewerId, rawFilters) {
+    async list(rawFilters) {
       const parsed = gemFilterSchema.safeParse(rawFilters ?? {});
       if (!parsed.success)
         return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
       const f = parsed.data;
 
-      const conditions = [gemVisibleTo(db, viewerId), ne(gems.status, "draft")];
+      const conditions = [gemVisibleTo(db, null)];
       if (f.status && f.status !== "draft") conditions.push(eq(gems.status, f.status));
       if (f.type) conditions.push(eq(gems.type, f.type));
       if (f.color) conditions.push(eq(gems.color, f.color));

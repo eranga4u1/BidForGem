@@ -142,12 +142,15 @@ describe("API e2e (HTTP + Socket.IO)", () => {
     const ownerHistory = await get(`${auctionPath}/bids`, seller.token);
     expect(ownerHistory.body.items).toMatchObject([{ amount: 1500 }]);
     expect(ownerHistory.headers["cache-control"]).toContain("no-store");
-    const oldList = `/auctions?state=ended&gemId=${gem.id}`;
-    expect((await get(oldList)).body.items).toEqual([]);
-    expect((await get(oldList, buyer.token)).body.items).toEqual([]);
-    expect((await get("/gems", buyer.token)).body.items).not.toContainEqual(
-      expect.objectContaining({ id: gem.id }),
-    );
+    for (const token of [undefined, buyer.token, seller.token]) {
+      const market = await get(`/auctions?state=all&gemId=${gem.id}`, token);
+      expect(market.status).toBe(200);
+      expect(market.body.items).toEqual([]);
+      expect((await get(`/auctions?state=ended&gemId=${gem.id}`, token)).body.items).toEqual([]);
+      expect((await get("/gems", token)).body.items).not.toContainEqual(
+        expect.objectContaining({ id: gem.id }),
+      );
+    }
     expect((await get("/auctions/my-bids", buyer.token)).body.items).not.toContainEqual(
       expect.objectContaining({ auctionId: previous.id }),
     );
@@ -170,6 +173,9 @@ describe("API e2e (HTTP + Socket.IO)", () => {
     expect(publicAuctions.body.items).toMatchObject([
       { id: reposted.body.auction.id, status: "active", bidCount: 0 },
     ]);
+    expect((await get(`/auctions?gemId=${gem.id}`, seller.token)).body.items).toEqual(
+      publicAuctions.body.items,
+    );
     expect((await get(gemPath)).status).toBe(200);
     expect((await get(auctionPath)).status).toBe(404);
     expect((await get(auctionPath, seller.token)).status).toBe(200);
