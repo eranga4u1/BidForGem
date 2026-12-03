@@ -10,6 +10,7 @@ import {
   postingFeeReceiptEmail,
   welcomeEmail,
 } from "./index.js";
+import { T } from "./tokens.js";
 
 const B = "https://bidforgem.com";
 
@@ -108,6 +109,12 @@ describe("email templates", () => {
       it("puts the absolute action URL in both the html and the plain text", () => {
         expect(c.email.html).toContain(c.actionUrl);
         expect(c.email.text).toContain(c.actionUrl);
+      });
+      it("keeps the action button styles in a valid quoted attribute", () => {
+        const style = c.email.html.match(/<a href="[^"]+" style="([^"]+)">/)?.[1];
+        expect(style).toContain(`background-color:${T.color.accent};`);
+        expect(style).toContain(`color:${T.color.accentText};`);
+        expect(style).toContain("line-height:20px;");
       });
       it("has a deliberate, non-empty plain-text body", () => {
         expect(c.email.text.trim().length).toBeGreaterThan(40);

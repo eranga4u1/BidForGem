@@ -14,12 +14,12 @@ const font = T.font.stack;
 /** Section heading. `level` 1 (default) is the email's main title, 2 a subhead. */
 export function heading(text: string, level: 1 | 2 = 1): string {
   const size = level === 1 ? T.font.sizeH1 : T.font.sizeH2;
-  return `<h${level} style="margin:0 0 ${T.space.md}px;font-family:${font};font-size:${size}px;line-height:1.3;font-weight:700;color:${T.color.ink};">${escapeHtml(
+  return `<h${level} style="margin:0 0 ${T.space.lg}px;font-family:${font};font-size:${size}px;line-height:1.2;font-weight:700;color:${T.color.ink};">${escapeHtml(
     text,
   )}</h${level}>`;
 }
 
-/** Body paragraph (16px, 1.5 line-height). */
+/** Body paragraph. */
 export function paragraph(text: string): string {
   return `<p style="margin:0 0 ${T.space.lg}px;font-family:${font};font-size:${T.font.sizeBody}px;line-height:${T.font.lineHeight};color:${T.color.body};">${escapeHtml(
     text,
@@ -28,7 +28,7 @@ export function paragraph(text: string): string {
 
 /** Small, muted fine print (e.g. "If you didn't request this…"). */
 export function mutedNote(text: string): string {
-  return `<p style="margin:0;font-family:${font};font-size:${T.font.sizeSmall}px;line-height:${T.font.lineHeight};color:${T.color.faint};">${escapeHtml(
+  return `<p style="margin:0;font-family:${font};font-size:${T.font.sizeSmall}px;line-height:${T.font.lineHeight};color:${T.color.muted};">${escapeHtml(
     text,
   )}</p>`;
 }
@@ -39,14 +39,13 @@ export function divider(): string {
 }
 
 /**
- * Bulletproof CTA: a table cell carries the background + radius and a padded
- * anchor carries an explicit colour and text-decoration:none. Renders as a real
- * button in every client, including Outlook.
+ * The cell supplies the background and an Outlook padding fallback.
+ * The anchor supplies the click target and text styling.
  */
 export function button(opts: { href: string; label: string }): string {
   const href = escapeHtml(opts.href);
   const label = escapeHtml(opts.label);
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" bgcolor="${T.color.accent}" style="border-radius:${T.radius.sm}px;"><a href="${href}" style="display:inline-block;padding:${T.space.md}px ${T.space.xl}px;font-family:${font};font-size:${T.font.sizeBody}px;line-height:1;font-weight:600;color:${T.color.accentText};text-decoration:none;border-radius:${T.radius.sm}px;">${label}</a></td></tr></table>`;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td align="center" valign="middle" bgcolor="${T.color.accent}" style="border-radius:${T.radius.sm}px;mso-padding-alt:14px ${T.space.xl}px;"><a href="${href}" style="display:inline-block;padding:14px ${T.space.xl}px;background-color:${T.color.accent};border-radius:${T.radius.sm}px;font-family:${font};font-size:${T.font.sizeBody}px;line-height:20px;font-weight:700;color:${T.color.accentText};text-decoration:none;mso-padding-alt:0;"><span style="color:${T.color.accentText};">${label}</span></a></td></tr></table>`;
 }
 
 /**
@@ -55,17 +54,16 @@ export function button(opts: { href: string; label: string }): string {
  */
 export function dataRow(opts: { label: string; value: string; strong?: boolean }): string {
   const valueColor = opts.strong ? T.color.accent : T.color.ink;
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;"><tr><td style="padding:${T.space.sm}px 0;font-family:${font};font-size:14px;line-height:1.4;color:${T.color.muted};">${escapeHtml(
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;table-layout:fixed;"><tr><td valign="top" width="34%" style="padding:${T.space.sm}px ${T.space.sm}px ${T.space.sm}px 0;font-family:${font};font-size:14px;line-height:20px;color:${T.color.muted};">${escapeHtml(
     opts.label,
-  )}</td><td align="right" style="padding:${T.space.sm}px 0;font-family:${font};font-size:${T.font.sizeBody}px;line-height:1.4;font-weight:700;color:${valueColor};">${escapeHtml(
+  )}</td><td valign="top" align="right" style="padding:${T.space.sm}px 0;font-family:${font};font-size:15px;line-height:20px;font-weight:700;color:${valueColor};overflow-wrap:anywhere;word-wrap:break-word;">${escapeHtml(
     opts.value,
   )}</td></tr></table>`;
 }
 
 /**
- * A bordered, rounded box wrapping already-built fragment HTML. `tone` tints the
- * background: neutral (default), accent (indigo-soft) or success (emerald-soft).
- * Never pass raw user text here — compose from the leaf components above.
+ * A tinted box for details and notes. Compose its contents from the escaping
+ * components above.
  */
 export function card(
   innerHtml: string,
@@ -76,9 +74,8 @@ export function card(
       ? T.color.accentSoft
       : tone === "success"
         ? T.color.successSoft
-        : T.color.surface;
-  const border = tone === "neutral" ? T.color.border : "transparent";
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;"><tr><td style="background:${bg};border:1px solid ${border};border-radius:${T.radius.md}px;padding:${T.space.lg}px ${T.space.xl}px;">${innerHtml}</td></tr></table>`;
+        : T.color.panel;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;"><tr><td bgcolor="${bg}" style="border-radius:${T.radius.md}px;padding:${T.space.md}px ${T.space.lg}px;">${innerHtml}</td></tr></table>`;
 }
 
 /** A vertical spacer for rhythm between blocks. */

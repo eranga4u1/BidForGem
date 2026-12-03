@@ -1,4 +1,4 @@
-import { button, heading, mutedNote, paragraph, spacer } from "./components.js";
+import { button, card, heading, mutedNote, paragraph, spacer } from "./components.js";
 import type { RenderedEmail } from "./index.js";
 import { renderLayout } from "./layout.js";
 
@@ -20,11 +20,13 @@ export function passwordResetEmail(input: PasswordResetInput): RenderedEmail {
     paragraph(
       "We received a request to reset your BidForGem password. Choose a new one with the button below.",
     ) +
-    spacer(8) +
     button({ href: input.resetUrl, label: "Reset your password" }) +
     spacer(24) +
-    mutedNote(
-      `This link expires in ${input.expiresInLabel} and can only be used once. If you didn't request a reset, you can safely ignore this email — your password won't change.`,
+    card(
+      mutedNote(
+        `This link expires in ${input.expiresInLabel} and can only be used once. If you didn't request a reset, you can safely ignore this email. Your password will stay the same.`,
+      ),
+      "accent",
     );
 
   const text = [
