@@ -2,6 +2,7 @@ import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { GoogleLoginButton } from "@/components/GoogleLoginButton";
 import { GemApiError, useAuth } from "@/lib/auth";
 import { authStyles as s } from "@/lib/auth-styles";
 import { theme } from "@/lib/theme";
@@ -69,6 +70,15 @@ export default function LoginScreen(): React.ReactElement {
         >
           <Text style={s.btnText}>{busy ? "Signing in…" : "Sign in"}</Text>
         </Pressable>
+        <GoogleLoginButton
+          disabled={busy}
+          setBusy={setBusy}
+          setError={setError}
+          onSuccess={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace("/");
+          }}
+        />
         <Pressable onPress={() => router.push("/forgot-password")}>
           <Text style={s.link}>Forgot password?</Text>
         </Pressable>

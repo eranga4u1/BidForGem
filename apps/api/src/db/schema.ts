@@ -39,7 +39,8 @@ export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
-  passwordHash: text("password_hash").notNull(),
+  passwordHash: text("password_hash"),
+  googleSubject: text("google_subject").unique(),
   role: userRole("role").notNull().default("user"),
   verified: boolean("verified").notNull().default(false),
   // Contact numbers shown to signed-in viewers on the seller's listings.
@@ -49,6 +50,17 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 });
+
+export const googleAuthChallenges = pgTable(
+  "google_auth_challenges",
+  {
+    nonceHash: text("nonce_hash").primaryKey(),
+    purpose: text("purpose").notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("google_auth_challenges_expires_at_idx").on(t.expiresAt)],
+);
 
 export const gems = pgTable(
   "gems",

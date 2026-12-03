@@ -23,8 +23,12 @@ export default function PrivacyPage(): React.ReactElement {
         <ul className="muted" style={{ lineHeight: 1.7 }}>
           <li>
             <strong>Account information:</strong> your name, email address, optional contact phone
-            numbers, and a securely hashed password. A contact number is required to publish a
-            listing.
+            numbers, and a securely hashed password if you use one. A contact number is required to
+            publish a listing.
+          </li>
+          <li>
+            <strong>Google Sign-In:</strong> if you use Google to sign in, we receive your name,
+            email address, and a Google account identifier used to recognise your account.
           </li>
           <li>
             <strong>Content you provide:</strong> gem listings you create, photos you upload, and

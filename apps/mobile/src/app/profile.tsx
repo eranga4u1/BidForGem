@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { GemApiError, useAuth } from "@/lib/auth";
 import { PRIVACY_POLICY_URL } from "@/lib/config";
+import { getGoogleCredential, googleAuthError, googleSignInEnabled } from "@/lib/google-auth";
 import { radius, space, theme } from "@/lib/theme";
 
 /** Same rule the API enforces; blank is allowed (the field is optional). */
@@ -13,11 +14,15 @@ function isValidPhone(value: string): boolean {
 
 export default function ProfileScreen(): React.ReactElement {
   const router = useRouter();
-  const { user, logout, deleteAccount, updateProfile } = useAuth();
+  const { user, logout, deleteAccount, linkGoogle, updateProfile } = useAuth();
   const [phone, setPhone] = useState("");
   const [phone2, setPhone2] = useState("");
   const [saving, setSaving] = useState(false);
   const [contactMsg, setContactMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmLink, setConfirmLink] = useState(false);
+  const [linkPassword, setLinkPassword] = useState("");
+  const [linking, setLinking] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
 
   // Prefill with the saved numbers (and re-sync after each save).
   useEffect(() => {
@@ -46,23 +51,45 @@ export default function ProfileScreen(): React.ReactElement {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const confirmDeletionWithGoogle = user?.hasPassword === false && user.googleLinked === true;
 
   async function onSignOut(): Promise<void> {
     await logout();
     router.replace("/");
   }
 
+  async function onLinkGoogle(): Promise<void> {
+    if (linking || !linkPassword) return;
+    setLinkError(null);
+    setLinking(true);
+    try {
+      const credential = await getGoogleCredential("link");
+      if (!credential) return;
+      await linkGoogle({ ...credential, password: linkPassword });
+      setConfirmLink(false);
+      setLinkPassword("");
+    } catch (err) {
+      setLinkError(googleAuthError(err));
+    } finally {
+      setLinking(false);
+    }
+  }
+
   async function onDelete(): Promise<void> {
     setError(null);
     setBusy(true);
     try {
-      await deleteAccount(password);
+      const proof = confirmDeletionWithGoogle ? await getGoogleCredential("delete") : password;
+      if (proof === null) return;
+      await deleteAccount(proof);
       router.replace("/");
     } catch (err) {
       setError(
         err instanceof GemApiError && err.code === "INVALID_CREDENTIALS"
           ? "Incorrect password."
-          : "Couldn’t delete your account. Please try again.",
+          : confirmDeletionWithGoogle
+            ? googleAuthError(err)
+            : "Couldn’t delete your account. Please try again.",
       );
     } finally {
       setBusy(false);
@@ -121,6 +148,60 @@ export default function ProfileScreen(): React.ReactElement {
         </Pressable>
       </View>
 
+      {googleSignInEnabled && user ? (
+        <View style={styles.contactCard}>
+          <Text style={styles.contactTitle}>Google Sign-In</Text>
+          {user.googleLinked ? (
+            <Text style={styles.contactHint}>Your Google account is linked.</Text>
+          ) : confirmLink ? (
+            <>
+              <Text style={styles.contactHint}>
+                Confirm your BidForGem password and choose the Google account with the same email.
+              </Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="BidForGem password"
+                value={linkPassword}
+                onChangeText={setLinkPassword}
+                secureTextEntry
+                editable={!linking}
+              />
+              {linkError ? <Text style={styles.error}>{linkError}</Text> : null}
+              <Pressable
+                accessibilityRole="button"
+                style={[styles.primaryBtn, (linking || !linkPassword) && styles.disabled]}
+                disabled={linking || !linkPassword}
+                onPress={() => void onLinkGoogle()}
+              >
+                <Text style={styles.primaryText}>
+                  {linking ? "Linking…" : "Choose Google account"}
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                style={styles.secondaryBtn}
+                disabled={linking}
+                onPress={() => {
+                  setConfirmLink(false);
+                  setLinkPassword("");
+                  setLinkError(null);
+                }}
+              >
+                <Text style={styles.secondaryText}>Cancel</Text>
+              </Pressable>
+            </>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              style={styles.secondaryBtn}
+              onPress={() => setConfirmLink(true)}
+            >
+              <Text style={styles.secondaryText}>Link Google account</Text>
+            </Pressable>
+          )}
+        </View>
+      ) : null}
+
       <Pressable
         style={({ pressed }) => [styles.secondaryBtn, pressed && styles.pressed]}
         onPress={() => router.push("/my-listings")}
@@ -163,16 +244,22 @@ export default function ProfileScreen(): React.ReactElement {
           </Pressable>
         ) : (
           <View>
-            <Text style={styles.label}>Confirm your password to continue</Text>
-            <TextInput
-              style={styles.input}
-              value={password}
-              onChangeText={setPassword}
-              secureTextEntry
-              placeholder="••••••••"
-              placeholderTextColor={theme.faint}
-              autoFocus
-            />
+            {confirmDeletionWithGoogle ? (
+              <Text style={styles.label}>Confirm your linked Google account to continue.</Text>
+            ) : (
+              <>
+                <Text style={styles.label}>Confirm your password to continue</Text>
+                <TextInput
+                  style={styles.input}
+                  value={password}
+                  onChangeText={setPassword}
+                  secureTextEntry
+                  placeholder="••••••••"
+                  placeholderTextColor={theme.faint}
+                  autoFocus
+                />
+              </>
+            )}
             {error ? <Text style={styles.error}>{error}</Text> : null}
             <View style={styles.confirmRow}>
               <Pressable
@@ -190,14 +277,18 @@ export default function ProfileScreen(): React.ReactElement {
                 style={({ pressed }) => [
                   styles.dangerBtn,
                   { flex: 1 },
-                  (busy || password.length === 0) && styles.disabled,
+                  (busy || (!confirmDeletionWithGoogle && !password)) && styles.disabled,
                   pressed && styles.pressed,
                 ]}
                 onPress={() => void onDelete()}
-                disabled={busy || password.length === 0}
+                disabled={busy || (!confirmDeletionWithGoogle && !password)}
               >
                 <Text style={styles.dangerBtnText}>
-                  {busy ? "Deleting…" : "Permanently delete"}
+                  {busy
+                    ? "Deleting…"
+                    : confirmDeletionWithGoogle
+                      ? "Confirm with Google"
+                      : "Permanently delete"}
                 </Text>
               </Pressable>
             </View>

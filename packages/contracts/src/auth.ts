@@ -120,10 +120,31 @@ export const resetPasswordInputSchema = z.object({
 });
 export type ResetPasswordInput = z.infer<typeof resetPasswordInputSchema>;
 
-/** Deleting your own account requires re-entering your password. */
-export const deleteAccountInputSchema = z.object({
+export const googleChallengePurposeSchema = z.enum(["sign_in", "link", "delete"]);
+export type GoogleChallengePurpose = z.infer<typeof googleChallengePurposeSchema>;
+
+export const googleChallengeInputSchema = z.object({ purpose: googleChallengePurposeSchema });
+export const googleChallengeResponseSchema = z.object({
+  ok: z.literal(true),
+  nonce: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
+export const googleCredentialSchema = z.object({ idToken: z.string().min(1).max(8192) });
+export type GoogleCredential = z.infer<typeof googleCredentialSchema>;
+
+const passwordConfirmationSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });
+export const linkGoogleInputSchema = googleCredentialSchema.extend(
+  passwordConfirmationSchema.shape,
+);
+export type LinkGoogleInput = z.infer<typeof linkGoogleInputSchema>;
+
+/** Deletion requires re-authentication with a credential that belongs to the account. */
+export const deleteAccountInputSchema = z.union([
+  passwordConfirmationSchema,
+  googleCredentialSchema,
+]);
 export type DeleteAccountInput = z.infer<typeof deleteAccountInputSchema>;
 
 /** Roles a user can hold. Mirrors the DB enum. */
@@ -147,6 +168,8 @@ export const publicUserSchema = z.object({
    */
   phone: z.string().nullable().default(null),
   phone2: z.string().nullable().default(null),
+  hasPassword: z.boolean().optional(),
+  googleLinked: z.boolean().optional(),
   createdAt: z.coerce.date(),
 });
 export type PublicUser = z.infer<typeof publicUserSchema>;

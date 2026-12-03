@@ -15,6 +15,8 @@ export function toPublicUser(row: User): PublicUser {
     verified: row.verified,
     phone: row.phone,
     phone2: row.phone2,
+    hasPassword: row.passwordHash !== null,
+    googleLinked: row.googleSubject !== null,
     createdAt: row.createdAt,
   };
 }

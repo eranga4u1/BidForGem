@@ -2,6 +2,7 @@ import { Link, useRouter } from "expo-router";
 import { useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { GoogleLoginButton } from "@/components/GoogleLoginButton";
 import { GemApiError, useAuth } from "@/lib/auth";
 import { authStyles as s } from "@/lib/auth-styles";
 import { PRIVACY_POLICY_URL } from "@/lib/config";
@@ -103,6 +104,18 @@ export default function RegisterScreen(): React.ReactElement {
         >
           <Text style={s.btnText}>{busy ? "Creating…" : "Create account"}</Text>
         </Pressable>
+        <GoogleLoginButton
+          disabled={busy}
+          setBusy={setBusy}
+          setError={(message) => {
+            setEmailTaken(false);
+            setError(message);
+          }}
+          onSuccess={() => {
+            if (router.canGoBack()) router.back();
+            else router.replace("/");
+          }}
+        />
         <Link href={PRIVACY_POLICY_URL} style={s.link}>
           Privacy Policy
         </Link>

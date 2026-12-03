@@ -16,7 +16,7 @@ import type { AuthService, RequestContext } from "../../auth/auth-service.js";
 import type { EmailConfig } from "../../email/config.js";
 import type { EmailProvider } from "../../email/provider.js";
 import { welcomeEmail } from "../../mail/templates/index.js";
-import { AuthGuard } from "../common/auth.guard.js";
+import { AuthGuard, OptionalAuthGuard } from "../common/auth.guard.js";
 import { CurrentUser } from "../common/current-user.decorator.js";
 import { unwrap } from "../common/respond.js";
 import { AUTH_SERVICE, EMAIL_CONFIG, EMAIL_PROVIDER } from "../tokens.js";
@@ -54,6 +54,30 @@ export class AuthController {
   @Post("login")
   async login(@Body() body: unknown, @Req() req: Request) {
     return unwrap(await this.auth.login(body, ctxFrom(req)));
+  }
+
+  @Post("google/challenge")
+  @HttpCode(200)
+  @UseGuards(OptionalAuthGuard)
+  async googleChallenge(
+    @CurrentUser() user: PublicUser | null,
+    @Body() body: unknown,
+    @Req() req: Request,
+  ) {
+    return unwrap(await this.auth.googleChallenge(user?.id ?? null, body, ctxFrom(req)));
+  }
+
+  @Post("google")
+  @HttpCode(200)
+  async loginWithGoogle(@Body() body: unknown, @Req() req: Request) {
+    return unwrap(await this.auth.loginWithGoogle(body, ctxFrom(req)));
+  }
+
+  @Post("google/link")
+  @HttpCode(200)
+  @UseGuards(AuthGuard)
+  async linkGoogle(@CurrentUser() user: PublicUser, @Body() body: unknown) {
+    return unwrap(await this.auth.linkGoogle(user.id, body));
   }
 
   @Post("refresh")
@@ -95,7 +119,7 @@ export class AuthController {
     return unwrap(await this.auth.updateProfile(user.id, body));
   }
 
-  /** Permanently delete (anonymize) the caller's account. Requires the password. */
+  /** Permanently delete the caller's account after re-authentication. */
   @Delete("me")
   @UseGuards(AuthGuard)
   async deleteMe(@CurrentUser() user: PublicUser, @Body() body: unknown) {

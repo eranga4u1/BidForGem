@@ -39,6 +39,16 @@ EXPO_PUBLIC_API_URL=http://192.168.1.20:4000 pnpm --filter @gem/mobile start
 > On a physical device, `localhost` refers to the phone — use your machine's LAN
 > IP for a local API.
 
+### Google Sign-In on Android
+
+In Google Cloud, configure an Android OAuth client for `com.bidforgem.app` and
+the SHA-1 of each certificate used to sign an install you want to test. Use the
+Play App Signing certificate for installs from the closed-testing track. Create
+a Web application OAuth client in the same Google Cloud project and set its
+public client ID as `GOOGLE_WEB_CLIENT_ID` on the API and
+`EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID` in the Expo build environment. Test in an
+Android development build or a Play-installed build.
+
 ## Building for the stores
 
 Use **EAS Build** (no Mac required for the cloud build):

@@ -1,10 +1,12 @@
 import { eq } from "drizzle-orm";
+import type { GoogleChallengePurpose } from "@gem/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { refreshTokens, users } from "../db/schema.js";
 import { makeTestDb, type AnyDb } from "../test/harness.js";
 import { makeTestAuthConfig, VALID_PASSWORD } from "../test/auth-helpers.js";
 import { createInMemoryRateLimiter } from "./rate-limit.js";
 import { createAuthService, type AuthService, type RegisterResult } from "./auth-service.js";
+import type { GoogleIdentity } from "./google-identity.js";
 
 const config = makeTestAuthConfig();
 
@@ -32,6 +34,94 @@ describe("AuthService", () => {
     if (!res.ok) throw new Error(`register failed: ${res.reason}`);
     return res;
   };
+
+  describe("Google Sign-In", () => {
+    const verifiedTokens = new Map<string, GoogleIdentity>();
+
+    beforeEach(() => {
+      verifiedTokens.clear();
+      auth = createAuthService({
+        db,
+        config,
+        verifyGoogleIdentity: (token) => Promise.resolve(verifiedTokens.get(token) ?? null),
+      });
+    });
+
+    async function googleProof(
+      purpose: GoogleChallengePurpose,
+      userId: string | null,
+      email: string,
+      subject = "google-user",
+    ): Promise<{ idToken: string }> {
+      const challenge = await auth.googleChallenge(userId, { purpose });
+      if (!challenge.ok) throw new Error(`Google challenge failed: ${challenge.reason}`);
+      const idToken = `verified-google-token-${challenge.nonce}`;
+      verifiedTokens.set(idToken, { nonce: challenge.nonce, email, subject, name: "Buyer" });
+      return { idToken };
+    }
+
+    it("creates a Google account once, rejects reused proof, and reauthenticates for deletion", async () => {
+      const email = "google@example.com";
+      const proof = await googleProof("sign_in", null, email);
+      const first = await auth.loginWithGoogle(proof);
+      if (!first.ok) throw new Error(`Google sign-in failed: ${first.reason}`);
+      expect(first.user).toMatchObject({ email, hasPassword: false, googleLinked: true });
+      expect(first.user).not.toHaveProperty("googleSubject");
+      expect(await auth.loginWithGoogle(proof)).toEqual({
+        ok: false,
+        reason: "GOOGLE_CREDENTIAL_INVALID",
+      });
+      const again = await auth.loginWithGoogle(await googleProof("sign_in", null, email));
+      expect(again).toMatchObject({ ok: true, user: { id: first.user.id } });
+
+      const wrongAccount = await googleProof(
+        "delete",
+        first.user.id,
+        email,
+        "different-google-user",
+      );
+      expect(await auth.deleteAccount(first.user.id, wrongAccount)).toEqual({
+        ok: false,
+        reason: "GOOGLE_CREDENTIAL_INVALID",
+      });
+      expect(
+        await auth.deleteAccount(first.user.id, await googleProof("delete", first.user.id, email)),
+      ).toEqual({ ok: true });
+      const [deleted] = await db.select().from(users).where(eq(users.id, first.user.id));
+      expect(deleted?.googleSubject).toBeNull();
+      expect(await auth.refresh({ refreshToken: first.tokens.refreshToken })).toMatchObject({
+        ok: false,
+      });
+    });
+
+    it("keeps an existing user's account and requires their password to link Google", async () => {
+      const existing = await register();
+      const { id, email } = existing.user;
+      expect(await auth.loginWithGoogle(await googleProof("sign_in", null, email))).toEqual({
+        ok: false,
+        reason: "GOOGLE_LINK_REQUIRED",
+      });
+      const proof = await googleProof("link", id, email);
+      expect(await auth.loginWithGoogle(proof)).toEqual({
+        ok: false,
+        reason: "GOOGLE_CREDENTIAL_INVALID",
+      });
+      expect(await auth.linkGoogle(id, { ...proof, password: "wrong password" })).toEqual({
+        ok: false,
+        reason: "INVALID_CREDENTIALS",
+      });
+      expect(
+        await auth.linkGoogle(id, {
+          ...(await googleProof("link", id, email)),
+          password: VALID_PASSWORD,
+        }),
+      ).toMatchObject({ ok: true, user: { id, hasPassword: true, googleLinked: true } });
+      expect(await auth.loginWithGoogle(await googleProof("sign_in", null, email))).toMatchObject({
+        ok: true,
+        user: { id },
+      });
+    });
+  });
 
   describe("register", () => {
     it("creates a user and returns tokens, never exposing password_hash", async () => {

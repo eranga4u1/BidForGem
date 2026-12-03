@@ -14,6 +14,7 @@ export interface AuthConfig {
   refreshTokenTtlSeconds: number;
   /** Lifetime of an emailed password-reset token (short-lived, single-use). */
   passwordResetTtlSeconds: number;
+  googleWebClientId?: string;
   argon2: Argon2Params;
 }
 
@@ -45,6 +46,14 @@ const authEnvSchema = z.object({
   ARGON2_MEMORY_COST: z.coerce.number().int().positive().default(19456),
   ARGON2_TIME_COST: z.coerce.number().int().positive().default(2),
   ARGON2_PARALLELISM: z.coerce.number().int().positive().default(1),
+  GOOGLE_WEB_CLIENT_ID: z.preprocess(
+    (value) => (typeof value === "string" && !value.trim() ? undefined : value),
+    z
+      .string()
+      .trim()
+      .regex(/^[\w-]+\.apps\.googleusercontent\.com$/)
+      .optional(),
+  ),
 });
 
 /**
@@ -66,6 +75,7 @@ export function loadAuthConfig(env: NodeJS.ProcessEnv = process.env): AuthConfig
     accessTokenTtlSeconds: e.ACCESS_TOKEN_TTL_SECONDS,
     refreshTokenTtlSeconds: e.REFRESH_TOKEN_TTL_SECONDS,
     passwordResetTtlSeconds: e.PASSWORD_RESET_TTL_SECONDS,
+    ...(e.GOOGLE_WEB_CLIENT_ID ? { googleWebClientId: e.GOOGLE_WEB_CLIENT_ID } : {}),
     argon2: {
       memoryCost: e.ARGON2_MEMORY_COST,
       timeCost: e.ARGON2_TIME_COST,

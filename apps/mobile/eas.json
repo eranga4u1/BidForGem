@@ -24,7 +24,8 @@
       "android": { "buildType": "app-bundle" },
       "env": {
         "EXPO_PUBLIC_API_URL": "https://bidforgem.onrender.com",
-        "EXPO_PUBLIC_SOCKET_URL": "https://bidforgem.onrender.com"
+        "EXPO_PUBLIC_SOCKET_URL": "https://bidforgem.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "486466956395-bomv38fncdn2g4kd54cjpf71291i545s.apps.googleusercontent.com"
       }
     }
   },

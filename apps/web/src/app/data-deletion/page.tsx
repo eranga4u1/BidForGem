@@ -26,7 +26,8 @@ export default function DataDeletionPage(): React.ReactElement {
             Under <strong>Danger zone</strong>, tap <strong>Delete account</strong>.
           </li>
           <li>
-            Confirm with your password and tap <strong>Permanently delete</strong>.
+            Confirm with your password or with your linked Google account if you signed up through
+            Google.
           </li>
         </ol>
         <p className="muted">
@@ -43,7 +44,10 @@ export default function DataDeletionPage(): React.ReactElement {
 
         <h3 style={{ marginTop: 20 }}>What is deleted</h3>
         <ul className="muted" style={{ lineHeight: 1.7 }}>
-          <li>Your account name, email address, and contact numbers are removed.</li>
+          <li>
+            Your account name, email address, contact numbers, and linked Google identifier are
+            removed.
+          </li>
           <li>Sign-in is permanently disabled and your sign-in sessions are revoked.</li>
         </ul>
 

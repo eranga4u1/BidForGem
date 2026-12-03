@@ -1,21 +1,37 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { and, eq, gt, isNull, lte, or } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
   deleteAccountInputSchema,
   forgotPasswordInputSchema,
+  googleChallengeInputSchema,
+  googleCredentialSchema,
+  linkGoogleInputSchema,
   loginInputSchema,
   refreshInputSchema,
   registerInputSchema,
   resetPasswordInputSchema,
   updateProfileInputSchema,
   type AuthTokens,
+  type GoogleChallengePurpose,
   type PublicUser,
   type UserRole,
 } from "@gem/contracts";
 import type { ZodError } from "zod";
 import type { Schema } from "../db/client.js";
-import { passwordResetTokens, refreshTokens, users } from "../db/schema.js";
+import {
+  googleAuthChallenges,
+  passwordResetTokens,
+  refreshTokens,
+  users,
+  type User,
+} from "../db/schema.js";
 import type { AuthConfig } from "./config.js";
+import {
+  createGoogleIdentityVerifier,
+  type GoogleIdentity,
+  type GoogleIdentityVerifier,
+} from "./google-identity.js";
 import { getDummyHash, hashPassword, verifyPassword } from "./password.js";
 import type { RateLimiter } from "./rate-limit.js";
 import { toPublicUser } from "./mappers.js";
@@ -50,6 +66,28 @@ export type LoginResult =
   | { ok: false; reason: "INVALID_INPUT"; issues: ValidationIssues }
   | { ok: false; reason: "RATE_LIMITED" | "INVALID_CREDENTIALS" };
 
+type GoogleFailure = "GOOGLE_UNAVAILABLE" | "GOOGLE_CREDENTIAL_INVALID" | "RATE_LIMITED";
+type GoogleChallengeResult =
+  | { ok: true; nonce: string }
+  | { ok: false; reason: "INVALID_INPUT"; issues: ValidationIssues }
+  | { ok: false; reason: GoogleFailure | "UNAUTHORIZED" };
+type GoogleLoginResult =
+  | { ok: true; user: PublicUser; tokens: AuthTokens }
+  | { ok: false; reason: "INVALID_INPUT"; issues: ValidationIssues }
+  | { ok: false; reason: GoogleFailure | "GOOGLE_LINK_REQUIRED" };
+type LinkGoogleResult =
+  | { ok: true; user: PublicUser }
+  | { ok: false; reason: "INVALID_INPUT"; issues: ValidationIssues }
+  | {
+      ok: false;
+      reason:
+        | GoogleFailure
+        | "GOOGLE_LINK_CONFLICT"
+        | "GOOGLE_EMAIL_MISMATCH"
+        | "INVALID_CREDENTIALS"
+        | "USER_NOT_FOUND";
+    };
+
 export type RefreshResult =
   | { ok: true; user: PublicUser; tokens: AuthTokens }
   | { ok: false; reason: "INVALID_INPUT"; issues: ValidationIssues }
@@ -66,7 +104,7 @@ export type UpdateProfileResult =
 export type DeleteAccountResult =
   | { ok: true }
   | { ok: false; reason: "INVALID_INPUT"; issues: ValidationIssues }
-  | { ok: false; reason: "INVALID_CREDENTIALS" | "USER_NOT_FOUND" };
+  | { ok: false; reason: GoogleFailure | "INVALID_CREDENTIALS" | "USER_NOT_FOUND" };
 
 /** Always-generic on the exists/not-exists axis — never leaks account existence. */
 export type ForgotPasswordResult =
@@ -92,6 +130,7 @@ export interface AuthServiceDeps<T extends PgQueryResultHKT> {
   rateLimiter?: RateLimiter;
   /** Delivers reset emails. Absent in contexts that don't send (some tests). */
   passwordResetMailer?: PasswordResetMailer;
+  verifyGoogleIdentity?: GoogleIdentityVerifier;
   /** Injectable clock for deterministic tests. */
   now?: () => Date;
 }
@@ -99,6 +138,13 @@ export interface AuthServiceDeps<T extends PgQueryResultHKT> {
 export interface AuthService {
   register(input: unknown, ctx?: RequestContext): Promise<RegisterResult>;
   login(input: unknown, ctx?: RequestContext): Promise<LoginResult>;
+  googleChallenge(
+    userId: string | null,
+    input: unknown,
+    ctx?: RequestContext,
+  ): Promise<GoogleChallengeResult>;
+  loginWithGoogle(input: unknown, ctx?: RequestContext): Promise<GoogleLoginResult>;
+  linkGoogle(userId: string, input: unknown): Promise<LinkGoogleResult>;
   refresh(input: unknown, ctx?: RequestContext): Promise<RefreshResult>;
   logout(input: unknown): Promise<{ ok: true }>;
   updateProfile(userId: string, input: unknown): Promise<UpdateProfileResult>;
@@ -112,10 +158,36 @@ export function createAuthService<T extends PgQueryResultHKT>(
 ): AuthService {
   const { db, config, rateLimiter } = deps;
   const now = deps.now ?? (() => new Date());
+  const googleVerifier =
+    deps.verifyGoogleIdentity ??
+    (config.googleWebClientId ? createGoogleIdentityVerifier(config.googleWebClientId) : null);
 
   function allowed(key: string, budget: { limit: number; windowMs: number }): boolean {
     if (!rateLimiter) return true;
     return rateLimiter.hit(key, budget.limit, budget.windowMs);
+  }
+
+  async function consumeGoogleProof(
+    idToken: string,
+    purpose: GoogleChallengePurpose,
+    userId: string | null,
+  ): Promise<GoogleIdentity | null> {
+    const identity = await googleVerifier?.(idToken);
+    if (!identity) return null;
+    const [challenge] = await db
+      .delete(googleAuthChallenges)
+      .where(
+        and(
+          eq(googleAuthChallenges.nonceHash, hashOpaqueToken(identity.nonce)),
+          eq(googleAuthChallenges.purpose, purpose),
+          userId === null
+            ? isNull(googleAuthChallenges.userId)
+            : eq(googleAuthChallenges.userId, userId),
+          gt(googleAuthChallenges.expiresAt, now()),
+        ),
+      )
+      .returning({ nonceHash: googleAuthChallenges.nonceHash });
+    return challenge ? identity : null;
   }
 
   /** Mint an access + refresh pair and persist the (hashed) refresh token. */
@@ -195,7 +267,7 @@ export function createAuthService<T extends PgQueryResultHKT>(
 
       const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
 
-      if (!user || user.deletedAt) {
+      if (!user || user.deletedAt || !user.passwordHash) {
         // Equalize timing with the found path — verify against a dummy hash.
         await verifyPassword(await getDummyHash(config.argon2), password);
         return { ok: false, reason: "INVALID_CREDENTIALS" };
@@ -211,6 +283,102 @@ export function createAuthService<T extends PgQueryResultHKT>(
 
       const tokens = await db.transaction((tx) => issueTokens(tx, user.id, user.role, ctx));
       return { ok: true, user: toPublicUser(user), tokens };
+    },
+
+    async googleChallenge(userId, rawInput, ctx = {}) {
+      const parsed = googleChallengeInputSchema.safeParse(rawInput);
+      if (!parsed.success)
+        return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
+      if (!googleVerifier) return { ok: false, reason: "GOOGLE_UNAVAILABLE" };
+      const { purpose } = parsed.data;
+      if (purpose !== "sign_in" && !userId) return { ok: false, reason: "UNAUTHORIZED" };
+      if (!allowed(`google:challenge:${userId ?? ctx.ip ?? "unknown"}`, LIMITS.loginPerIp)) {
+        return { ok: false, reason: "RATE_LIMITED" };
+      }
+
+      const nonce = randomBytes(32).toString("hex");
+      const clock = now();
+      await db.delete(googleAuthChallenges).where(lte(googleAuthChallenges.expiresAt, clock));
+      await db.insert(googleAuthChallenges).values({
+        nonceHash: hashOpaqueToken(nonce),
+        purpose,
+        userId: purpose === "sign_in" ? null : userId,
+        expiresAt: new Date(clock.getTime() + 5 * 60_000),
+      });
+      return { ok: true, nonce };
+    },
+
+    async loginWithGoogle(rawInput, ctx = {}) {
+      const parsed = googleCredentialSchema.safeParse(rawInput);
+      if (!parsed.success)
+        return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
+      if (!googleVerifier) return { ok: false, reason: "GOOGLE_UNAVAILABLE" };
+      if (!allowed(`google:sign-in:${ctx.ip ?? "unknown"}`, LIMITS.loginPerIp)) {
+        return { ok: false, reason: "RATE_LIMITED" };
+      }
+      const identity = await consumeGoogleProof(parsed.data.idToken, "sign_in", null);
+      if (!identity) return { ok: false, reason: "GOOGLE_CREDENTIAL_INVALID" };
+
+      return db.transaction(async (tx) => {
+        const lookup = (): Promise<User[]> =>
+          tx.select().from(users).where(eq(users.googleSubject, identity.subject)).for("update");
+        let [user] = await lookup();
+        if (!user) {
+          [user] = await tx
+            .insert(users)
+            .values({
+              name: identity.name,
+              email: identity.email,
+              googleSubject: identity.subject,
+            })
+            .onConflictDoNothing()
+            .returning();
+          // A concurrent sign-in may have created this identity. An email-only
+          // match requires the user to sign in with their original password and link it.
+          if (!user) [user] = await lookup();
+        }
+        if (!user || user.deletedAt) return { ok: false, reason: "GOOGLE_LINK_REQUIRED" };
+        const tokens = await issueTokens(tx, user.id, user.role, ctx);
+        return { ok: true, user: toPublicUser(user), tokens };
+      });
+    },
+
+    async linkGoogle(userId, rawInput) {
+      const parsed = linkGoogleInputSchema.safeParse(rawInput);
+      if (!parsed.success)
+        return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
+      if (!googleVerifier) return { ok: false, reason: "GOOGLE_UNAVAILABLE" };
+      if (!allowed(`google:link:${userId}`, LIMITS.loginPerEmail))
+        return { ok: false, reason: "RATE_LIMITED" };
+
+      const identity = await consumeGoogleProof(parsed.data.idToken, "link", userId);
+      if (!identity) return { ok: false, reason: "GOOGLE_CREDENTIAL_INVALID" };
+      const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+      if (!user || user.deletedAt) return { ok: false, reason: "USER_NOT_FOUND" };
+      if (!user.passwordHash || !(await verifyPassword(user.passwordHash, parsed.data.password))) {
+        return { ok: false, reason: "INVALID_CREDENTIALS" };
+      }
+      if (user.email !== identity.email) return { ok: false, reason: "GOOGLE_EMAIL_MISMATCH" };
+      try {
+        const [updated] = await db
+          .update(users)
+          .set({ googleSubject: identity.subject })
+          .where(
+            and(
+              eq(users.id, userId),
+              isNull(users.deletedAt),
+              eq(users.passwordHash, user.passwordHash),
+              or(isNull(users.googleSubject), eq(users.googleSubject, identity.subject)),
+            ),
+          )
+          .returning();
+        if (!updated) return { ok: false, reason: "GOOGLE_LINK_CONFLICT" };
+        rateLimiter?.reset?.(`google:link:${userId}`);
+        return { ok: true, user: toPublicUser(updated) };
+      } catch (error) {
+        if (isUniqueViolation(error)) return { ok: false, reason: "GOOGLE_LINK_CONFLICT" };
+        throw error;
+      }
     },
 
     async refresh(rawInput, ctx = {}) {
@@ -305,38 +473,47 @@ export function createAuthService<T extends PgQueryResultHKT>(
       const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
       if (!user || user.deletedAt) return { ok: false, reason: "USER_NOT_FOUND" };
 
-      // Re-authenticate: deleting an account is destructive and must not be
-      // possible from a stolen access token alone.
-      const valid = await verifyPassword(user.passwordHash, parsed.data.password);
-      if (!valid) return { ok: false, reason: "INVALID_CREDENTIALS" };
+      const proof = parsed.data;
+      let credential;
+      if ("password" in proof) {
+        if (!user.passwordHash || !(await verifyPassword(user.passwordHash, proof.password))) {
+          return { ok: false, reason: "INVALID_CREDENTIALS" };
+        }
+        credential = eq(users.passwordHash, user.passwordHash);
+      } else {
+        if (!googleVerifier) return { ok: false, reason: "GOOGLE_UNAVAILABLE" };
+        const identity = await consumeGoogleProof(proof.idToken, "delete", userId);
+        if (!identity || identity.subject !== user.googleSubject) {
+          return { ok: false, reason: "GOOGLE_CREDENTIAL_INVALID" };
+        }
+        credential = eq(users.googleSubject, identity.subject);
+      }
 
-      // ANONYMIZE rather than hard-delete: gems.seller_id and bids.bidder_id
-      // reference users without ON DELETE CASCADE, so a hard delete would either
-      // fail or destroy other bidders' history. We scrub all PII, lock the login
-      // with an unusable password hash, and revoke every session. The row stays
-      // so auction/bid records keep their referential integrity, displayed as
-      // "Deleted user".
-      const lockedHash = await hashPassword(config.argon2, generateOpaqueToken().token);
-      await db.transaction(async (tx) => {
-        await tx
+      // Preserve auction history while removing profile data and sign-in credentials.
+      return db.transaction(async (tx): Promise<DeleteAccountResult> => {
+        const [deleted] = await tx
           .update(users)
           .set({
             name: "Deleted user",
             email: `deleted+${user.id}@deleted.invalid`,
-            passwordHash: lockedHash,
+            passwordHash: null,
+            googleSubject: null,
             verified: false,
             phone: null,
             phone2: null,
             deletedAt: now(),
           })
-          .where(eq(users.id, userId));
+          .where(and(eq(users.id, userId), isNull(users.deletedAt), credential))
+          .returning({ id: users.id });
+        if (!deleted) return { ok: false, reason: "INVALID_CREDENTIALS" };
         await tx
           .update(refreshTokens)
           .set({ revokedAt: now() })
           .where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)));
         await tx.delete(passwordResetTokens).where(eq(passwordResetTokens.userId, userId));
+        await tx.delete(googleAuthChallenges).where(eq(googleAuthChallenges.userId, userId));
+        return { ok: true };
       });
-      return { ok: true };
     },
 
     async forgotPassword(rawInput) {
@@ -350,7 +527,7 @@ export function createAuthService<T extends PgQueryResultHKT>(
       // send is delegated (fire-and-forget at the wiring) so response timing
       // does not leak existence either.
       const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
-      if (user && !user.deletedAt && deps.passwordResetMailer) {
+      if (user?.passwordHash && !user.deletedAt && deps.passwordResetMailer) {
         const { token, tokenHash } = generateOpaqueToken();
         const expiresAt = new Date(now().getTime() + config.passwordResetTtlSeconds * 1000);
         await db.insert(passwordResetTokens).values({ userId: user.id, tokenHash, expiresAt });

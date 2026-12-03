@@ -1,4 +1,4 @@
-import type { PublicUser } from "@gem/contracts";
+import type { GoogleCredential, LinkGoogleInput, PublicUser } from "@gem/contracts";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, GemApiError } from "./api";
 
@@ -8,9 +8,11 @@ interface AuthContextValue {
   user: PublicUser | null;
   status: Status;
   login: (email: string, password: string) => Promise<void>;
+  loginWithGoogle: (credential: GoogleCredential) => Promise<void>;
+  linkGoogle: (input: LinkGoogleInput) => Promise<void>;
   register: (name: string, email: string, password: string, phone?: string) => Promise<void>;
   logout: () => Promise<void>;
-  deleteAccount: (password: string) => Promise<void>;
+  deleteAccount: (proof: string | GoogleCredential) => Promise<void>;
   /** Save name + contact numbers ("" clears a number). */
   updateProfile: (input: { name: string; phone: string; phone2: string }) => Promise<void>;
 }
@@ -47,6 +49,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
     setStatus("authenticated");
   }, []);
 
+  const loginWithGoogle = useCallback(async (credential: GoogleCredential): Promise<void> => {
+    const { user: account } = await api.auth.loginWithGoogle(credential);
+    setUser(account);
+    setStatus("authenticated");
+  }, []);
+
+  const linkGoogle = useCallback(async (input: LinkGoogleInput): Promise<void> => {
+    setUser(await api.auth.linkGoogle(input));
+  }, []);
+
   const register = useCallback(
     async (name: string, email: string, password: string, phone?: string): Promise<void> => {
       const { user: u } = await api.auth.register({ name, email, password, phone: phone ?? null });
@@ -62,8 +74,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
     setStatus("anonymous");
   }, []);
 
-  const deleteAccount = useCallback(async (password: string): Promise<void> => {
-    await api.auth.deleteAccount(password);
+  const deleteAccount = useCallback(async (proof: string | GoogleCredential): Promise<void> => {
+    await api.auth.deleteAccount(proof);
     setUser(null);
     setStatus("anonymous");
   }, []);
@@ -81,8 +93,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
   );
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, status, login, register, logout, deleteAccount, updateProfile }),
-    [user, status, login, register, logout, deleteAccount, updateProfile],
+    () => ({
+      user,
+      status,
+      login,
+      loginWithGoogle,
+      linkGoogle,
+      register,
+      logout,
+      deleteAccount,
+      updateProfile,
+    }),
+    [
+      user,
+      status,
+      login,
+      loginWithGoogle,
+      linkGoogle,
+      register,
+      logout,
+      deleteAccount,
+      updateProfile,
+    ],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

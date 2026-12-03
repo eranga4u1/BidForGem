@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import {
   authSessionResponseSchema,
+  googleChallengeResponseSchema,
   userResponseSchema,
   gemResponseSchema,
   gemDetailResponseSchema,
@@ -20,6 +21,9 @@ import {
   type AuthSessionResponse,
   type AuthTokens,
   type BidHistoryItem,
+  type GoogleChallengePurpose,
+  type GoogleCredential,
+  type LinkGoogleInput,
   type MyBid,
   type MyListing,
   type PostingFeeSettings,
@@ -70,6 +74,9 @@ export interface GemApiClient {
       opts?: RequestOptions,
     ): Promise<AuthSession>;
     login(input: { email: string; password: string }, opts?: RequestOptions): Promise<AuthSession>;
+    googleChallenge(purpose: GoogleChallengePurpose, opts?: RequestOptions): Promise<string>;
+    loginWithGoogle(input: GoogleCredential, opts?: RequestOptions): Promise<AuthSession>;
+    linkGoogle(input: LinkGoogleInput, opts?: RequestOptions): Promise<PublicUser>;
     me(opts?: RequestOptions): Promise<PublicUser>;
     /** Update your profile. Omit a phone to keep it; send "" or null to clear it. */
     updateMe(
@@ -77,8 +84,8 @@ export interface GemApiClient {
       opts?: RequestOptions,
     ): Promise<PublicUser>;
     logout(opts?: RequestOptions): Promise<void>;
-    /** Permanently delete the account (requires the password); clears local session. */
-    deleteAccount(password: string, opts?: RequestOptions): Promise<void>;
+    /** Permanently delete the account after re-authentication and clear the local session. */
+    deleteAccount(proof: string | GoogleCredential, opts?: RequestOptions): Promise<void>;
     forgotPassword(email: string, opts?: RequestOptions): Promise<void>;
     resetPassword(token: string, password: string, opts?: RequestOptions): Promise<void>;
   };
@@ -300,6 +307,32 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
           schema: authSessionResponseSchema,
           signal: opts?.signal,
         }).then(establish),
+      googleChallenge: (purpose, opts) =>
+        request({
+          method: "POST",
+          path: "/auth/google/challenge",
+          body: { purpose },
+          schema: googleChallengeResponseSchema,
+          auth: purpose === "sign_in" ? "none" : "required",
+          signal: opts?.signal,
+        }).then((res) => res.nonce),
+      loginWithGoogle: (input, opts) =>
+        request({
+          method: "POST",
+          path: "/auth/google",
+          body: input,
+          schema: authSessionResponseSchema,
+          signal: opts?.signal,
+        }).then(establish),
+      linkGoogle: (input, opts) =>
+        request({
+          method: "POST",
+          path: "/auth/google/link",
+          body: input,
+          schema: userResponseSchema,
+          auth: "required",
+          signal: opts?.signal,
+        }).then((res) => res.user),
       me: (opts) =>
         request({
           path: "/auth/me",
@@ -330,11 +363,11 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
         accessToken = null;
         await storage.clear();
       },
-      deleteAccount: async (password, opts) => {
+      deleteAccount: async (proof, opts) => {
         await request({
           method: "DELETE",
           path: "/auth/me",
-          body: { password },
+          body: typeof proof === "string" ? { password: proof } : proof,
           schema: okResponseSchema,
           auth: "required",
           signal: opts?.signal,
