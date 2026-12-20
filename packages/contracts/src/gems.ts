@@ -118,6 +118,8 @@ export type PublicGem = z.infer<typeof publicGemSchema>;
 export const gemSellerSchema = z.object({
   name: z.string(),
   phones: z.array(z.string()).nullable(),
+  identityVerified: z.boolean().optional(),
+  licensedDealer: z.boolean().optional(),
 });
 export type GemSeller = z.infer<typeof gemSellerSchema>;
 

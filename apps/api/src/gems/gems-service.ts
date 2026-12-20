@@ -76,15 +76,33 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
   const now = deps.now ?? (() => new Date());
 
   /** The seller's name and set contact numbers (primary first). */
-  async function loadSeller(sellerId: string): Promise<{ name: string; phones: string[] } | null> {
+  async function loadSeller(sellerId: string): Promise<{
+    name: string;
+    phones: string[];
+    identityVerified: boolean;
+    licensedDealer: boolean;
+  } | null> {
     const [row] = await db
-      .select({ name: users.name, phone: users.phone, phone2: users.phone2 })
+      .select({
+        name: users.name,
+        phone: users.phone,
+        phone2: users.phone2,
+        identityVerifiedAt: users.identityVerifiedAt,
+        dealerLicenceExpiresAt: users.dealerLicenceExpiresAt,
+        deletedAt: users.deletedAt,
+      })
       .from(users)
       .where(eq(users.id, sellerId))
       .limit(1);
     if (!row) return null;
     const phones = [row.phone, row.phone2].filter((p): p is string => Boolean(p));
-    return { name: row.name, phones };
+    return {
+      name: row.name,
+      phones,
+      identityVerified: !row.deletedAt && row.identityVerifiedAt !== null,
+      licensedDealer:
+        !row.deletedAt && row.dealerLicenceExpiresAt !== null && row.dealerLicenceExpiresAt > now(),
+    };
   }
 
   return {
@@ -127,6 +145,8 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
             name: seller?.name ?? "Unknown seller",
             // Contact numbers are members-only: disclosed to signed-in viewers.
             phones: viewerId ? (seller?.phones ?? []) : null,
+            identityVerified: seller?.identityVerified ?? false,
+            licensedDealer: seller?.licensedDealer ?? false,
           },
         },
       };

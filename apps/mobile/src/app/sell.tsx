@@ -3,7 +3,7 @@ import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import { Image } from "expo-image";
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { api, GemApiError } from "@/lib/api";
 import { AUCTION_DURATIONS } from "@/lib/auction-terms";
@@ -27,6 +27,7 @@ export default function SellScreen(): React.ReactElement {
   const [startPrice, setStartPrice] = useState("");
   const [minIncrement, setMinIncrement] = useState("1000");
   const [reserve, setReserve] = useState("");
+  const [reserveHidden, setReserveHidden] = useState(false);
   const [durationSeconds, setDurationSeconds] = useState(86400);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
@@ -108,7 +109,7 @@ export default function SellScreen(): React.ReactElement {
         minIncrement: incCents,
         currency: DEFAULT_CURRENCY,
         durationSeconds,
-        ...(reserveCents !== undefined ? { reservePrice: reserveCents } : {}),
+        ...(reserveCents !== undefined ? { reservePrice: reserveCents, reserveHidden } : {}),
       });
 
       router.replace(`/auctions/${auction.id}`);
@@ -224,6 +225,16 @@ export default function SellScreen(): React.ReactElement {
         keyboardType="decimal-pad"
       />
 
+      {!!reserve.trim() && (
+        <View>
+          <Text style={styles.label}>Hide reserve amount from buyers</Text>
+          <Switch
+            accessibilityLabel="Hide reserve amount from buyers"
+            value={reserveHidden}
+            onValueChange={setReserveHidden}
+          />
+        </View>
+      )}
       <Text style={styles.label}>Duration</Text>
       <View style={styles.chips}>
         {AUCTION_DURATIONS.map((d) => {

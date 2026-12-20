@@ -1,7 +1,9 @@
 import "reflect-metadata";
+import { eq } from "drizzle-orm";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeTestApi, type TestApi } from "../test/nest-app.js";
+import { users, sellerVerificationReviews } from "../db/schema.js";
 
 /**
  * Seller name + contact numbers on listings, end to end over HTTP — including
@@ -50,6 +52,94 @@ const publish = (token: string, gemId: string) =>
 type Detail = { gem: { seller: { name: string; phones: string[] | null } } };
 
 describe("seller contact numbers", () => {
+  it("requires admin review and confirmed fee evidence before displaying separate badges", async () => {
+    const seller = await register("077 123 4567");
+    const admin = await register();
+    await api.db.update(users).set({ role: "admin" }).where(eq(users.id, admin.id));
+    const gemId = await draftGem(seller.token);
+    expect((await publish(seller.token, gemId)).status).toBe(201);
+    const path = `/seller-verification/admin/${seller.id}`;
+    const approve = {
+      kind: "identity",
+      decision: "approved",
+      evidenceReference: "CASE-123",
+      paymentReference: "RECEIPT-123",
+      feeMinorUnits: 50000,
+    };
+    const post = (token: string, data: object) =>
+      http().post(path).set("authorization", `Bearer ${token}`).send(data);
+    expect((await http().get("/seller-verification/me")).status).toBe(401);
+    expect((await http().get(path).set("authorization", `Bearer ${seller.token}`)).status).toBe(
+      403,
+    );
+    expect(
+      (await http().get(path).set("authorization", `Bearer ${admin.token}`)).body,
+    ).toMatchObject({ sellerId: seller.id, sellerName: "Sam Seller" });
+    expect((await post(seller.token, approve)).status).toBe(403);
+    expect((await post(admin.token, { kind: "identity", decision: "approved" })).status).toBe(400);
+    expect((await post(admin.token, approve)).status).toBe(201);
+    const publicDetail = () => http().get(`/gems/${gemId}`);
+    expect((await publicDetail()).body.gem.seller).toMatchObject({
+      identityVerified: true,
+      licensedDealer: false,
+    });
+    expect(JSON.stringify((await publicDetail()).body)).not.toContain("CASE-123");
+    expect(
+      (
+        await post(admin.token, {
+          ...approve,
+          kind: "licence",
+          licenceExpiresAt: new Date(Date.now() - 1000).toISOString(),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await post(admin.token, {
+          ...approve,
+          kind: "licence",
+          licenceExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        })
+      ).status,
+    ).toBe(201);
+    expect((await publicDetail()).body.gem.seller).toMatchObject({
+      identityVerified: true,
+      licensedDealer: true,
+    });
+    await api.db
+      .update(users)
+      .set({ dealerLicenceExpiresAt: new Date(Date.now() - 1000) })
+      .where(eq(users.id, seller.id));
+    expect((await publicDetail()).body.gem.seller).toMatchObject({
+      identityVerified: true,
+      licensedDealer: false,
+    });
+    expect(
+      (
+        await post(admin.token, {
+          kind: "identity",
+          decision: "rejected",
+          reason: "Evidence no longer valid",
+        })
+      ).status,
+    ).toBe(201);
+    const status = await http()
+      .get("/seller-verification/me")
+      .set("authorization", `Bearer ${seller.token}`);
+    expect(status.body).toMatchObject({
+      identityVerified: false,
+      identityDecision: "rejected",
+      identityReason: "Evidence no longer valid",
+      licensedDealer: false,
+    });
+    expect(
+      await api.db.$count(
+        sellerVerificationReviews,
+        eq(sellerVerificationReviews.sellerId, seller.id),
+      ),
+    ).toBe(3);
+  });
+
   it("requires a contact number to publish; adding one via the profile unblocks it", async () => {
     const seller = await register(); // no phone at sign-up
     const gemId = await draftGem(seller.token);
@@ -78,7 +168,12 @@ describe("seller contact numbers", () => {
 
     const anon = await http().get(`/gems/${gemId}`);
     expect(anon.status).toBe(200);
-    expect((anon.body as Detail).gem.seller).toEqual({ name: "Sam Seller", phones: null });
+    expect((anon.body as Detail).gem.seller).toEqual({
+      name: "Sam Seller",
+      phones: null,
+      identityVerified: false,
+      licensedDealer: false,
+    });
 
     const buyer = await register();
     const signedIn = await http()
@@ -87,6 +182,8 @@ describe("seller contact numbers", () => {
     expect((signedIn.body as Detail).gem.seller).toEqual({
       name: "Sam Seller",
       phones: ["077 123 4567", "+94 11 234 5678"],
+      identityVerified: false,
+      licensedDealer: false,
     });
   });
 
@@ -124,7 +221,12 @@ describe("seller contact numbers", () => {
 
     const after = await detail();
     expect(after.status).toBe(200);
-    expect((after.body as Detail).gem.seller).toEqual({ name: "Deleted user", phones: [] });
+    expect((after.body as Detail).gem.seller).toEqual({
+      name: "Deleted user",
+      phones: [],
+      identityVerified: false,
+      licensedDealer: false,
+    });
     const edit = await http()
       .patch("/auth/me")
       .set("authorization", authorization)

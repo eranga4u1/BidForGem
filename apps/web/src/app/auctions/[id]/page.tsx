@@ -1,6 +1,6 @@
 "use client";
 
-import type { PublicAuction, PublicGem } from "@gem/contracts";
+import type { PublicAuction, PublicGemDetail } from "@gem/contracts";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AuctionRoom } from "@/components/AuctionRoom";
@@ -11,7 +11,7 @@ export default function AuctionPage(): React.ReactElement {
   const params = useParams<{ id: string }>();
   const id = params.id;
   const { user } = useAuth();
-  const [data, setData] = useState<{ auction: PublicAuction; gem: PublicGem } | null>(null);
+  const [data, setData] = useState<{ auction: PublicAuction; gem: PublicGemDetail } | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
 
   useEffect(() => {

@@ -416,6 +416,7 @@ const DURATION_PRESETS: { label: string; seconds: number }[] = [
 
 function StartAuctionSection({ gem }: { gem: PublicGem }): React.ReactElement {
   const router = useRouter();
+  const [reserveHidden, setReserveHidden] = useState(false);
   const [f, setF] = useState({
     startPrice: "",
     reserve: "",
@@ -438,6 +439,7 @@ function StartAuctionSection({ gem }: { gem: PublicGem }): React.ReactElement {
         gemId: gem.id,
         startPrice: Math.round(Number(f.startPrice) * 100),
         reservePrice: f.reserve ? Math.round(Number(f.reserve) * 100) : undefined,
+        reserveHidden,
         minIncrement: Math.round(Number(f.minIncrement) * 100),
         currency: f.currency,
         durationSeconds: Number(f.durationSeconds),
@@ -482,6 +484,16 @@ function StartAuctionSection({ gem }: { gem: PublicGem }): React.ReactElement {
             inputMode="decimal"
             placeholder="80000"
           />
+          {!!f.reserve.trim() && (
+            <label>
+              <input
+                type="checkbox"
+                checked={reserveHidden}
+                onChange={(e) => setReserveHidden(e.target.checked)}
+              />{" "}
+              Hide reserve amount from buyers
+            </label>
+          )}
         </div>
       </div>
       <div className="grid-2">

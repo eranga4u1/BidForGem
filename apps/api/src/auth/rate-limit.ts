@@ -12,23 +12,30 @@ export interface RateLimiter {
 }
 
 export function createInMemoryRateLimiter(now: () => number = Date.now): RateLimiter {
-  const hits = new Map<string, number[]>();
+  const sweepIntervalMs = 60_000;
+  const buckets = new Map<string, { timestamps: number[]; expiresAt: number }>();
+  let nextSweepAt = 0;
 
   return {
     hit(key, limit, windowMs) {
       const current = now();
+      if (current >= nextSweepAt) {
+        for (const [bucketKey, bucket] of buckets) {
+          if (bucket.expiresAt <= current) buckets.delete(bucketKey);
+        }
+        nextSweepAt = current + sweepIntervalMs;
+      }
       const cutoff = current - windowMs;
-      const recent = (hits.get(key) ?? []).filter((ts) => ts > cutoff);
+      const recent = (buckets.get(key)?.timestamps ?? []).filter((ts) => ts > cutoff);
       if (recent.length >= limit) {
-        hits.set(key, recent);
         return false;
       }
       recent.push(current);
-      hits.set(key, recent);
+      buckets.set(key, { timestamps: recent, expiresAt: current + windowMs });
       return true;
     },
     reset(key) {
-      hits.delete(key);
+      buckets.delete(key);
     },
   };
 }

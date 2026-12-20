@@ -1,7 +1,9 @@
 import { phoneSchema } from "@gem/contracts";
-import { Link, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Link, useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useEffect, useState } from "react";
+import { AppState, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { api } from "@/lib/api";
+import { SellerVerificationCard } from "@/components/SellerVerificationCard";
 import { GemApiError, useAuth } from "@/lib/auth";
 import { PRIVACY_POLICY_URL } from "@/lib/config";
 import { getGoogleCredential, googleAuthError, googleSignInEnabled } from "@/lib/google-auth";
@@ -14,7 +16,8 @@ function isValidPhone(value: string): boolean {
 
 export default function ProfileScreen(): React.ReactElement {
   const router = useRouter();
-  const { user, logout, deleteAccount, linkGoogle, updateProfile } = useAuth();
+  const { user, logout, deleteAccount, linkGoogle, updateProfile, refreshEmailVerification } =
+    useAuth();
   const [phone, setPhone] = useState("");
   const [phone2, setPhone2] = useState("");
   const [saving, setSaving] = useState(false);
@@ -23,12 +26,53 @@ export default function ProfileScreen(): React.ReactElement {
   const [linkPassword, setLinkPassword] = useState("");
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [sendingVerification, setSendingVerification] = useState(false);
+  const [verificationMessage, setVerificationMessage] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+
+  const needsVerification = user?.emailVerified === false;
+  useFocusEffect(
+    useCallback(() => {
+      if (!needsVerification) return;
+      const checkVerification = () => void refreshEmailVerification().catch(() => undefined);
+      checkVerification();
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "active") checkVerification();
+      });
+      return () => subscription.remove();
+    }, [needsVerification, refreshEmailVerification]),
+  );
+
+  async function onRequestVerification(): Promise<void> {
+    setSendingVerification(true);
+    setVerificationMessage(null);
+    try {
+      await api.auth.requestEmailVerification();
+      setVerificationMessage({
+        ok: true,
+        text: "Open the verification link in your email, confirm your address, then return to BidForGem.",
+      });
+      void refreshEmailVerification().catch(() => undefined);
+    } catch (err) {
+      setVerificationMessage({
+        ok: false,
+        text:
+          err instanceof GemApiError && err.code === "RATE_LIMITED"
+            ? "Wait a minute before requesting another link."
+            : "Couldn’t send the verification email. Please try again later.",
+      });
+    } finally {
+      setSendingVerification(false);
+    }
+  }
 
   // Prefill with the saved numbers (and re-sync after each save).
   useEffect(() => {
     setPhone(user?.phone ?? "");
     setPhone2(user?.phone2 ?? "");
-  }, [user]);
+  }, [user?.phone, user?.phone2]);
 
   async function onSaveContact(): Promise<void> {
     if (!user) return;
@@ -105,9 +149,35 @@ export default function ProfileScreen(): React.ReactElement {
         <View style={{ flex: 1 }}>
           <Text style={styles.name}>{user?.name ?? "—"}</Text>
           <Text style={styles.email}>{user?.email ?? ""}</Text>
+          {user?.emailVerified && <Text style={styles.success}>Email verified</Text>}
         </View>
       </View>
 
+      {needsVerification && (
+        <View style={styles.contactCard}>
+          <Text style={styles.contactTitle}>Verify your email</Text>
+          {verificationMessage && (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={verificationMessage.ok ? styles.contactHint : styles.error}
+            >
+              {verificationMessage.text}
+            </Text>
+          )}
+          <Pressable
+            accessibilityRole="button"
+            style={[styles.primaryBtn, sendingVerification && styles.disabled]}
+            disabled={sendingVerification}
+            onPress={() => void onRequestVerification()}
+          >
+            <Text style={styles.primaryText}>
+              {sendingVerification ? "Sending…" : "Send verification link"}
+            </Text>
+          </Pressable>
+        </View>
+      )}
+
+      {user && <SellerVerificationCard />}
       <View style={styles.contactCard}>
         <Text style={styles.contactTitle}>Contact numbers</Text>
         <Text style={styles.contactHint}>

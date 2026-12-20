@@ -4,6 +4,8 @@ import { phoneSchema } from "@gem/contracts";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { GemApiError, useAuth } from "@/lib/auth";
+import { api } from "@/lib/api";
+import { SellerVerificationCard } from "@/components/SellerVerificationCard";
 
 /** Validate an optional phone field with the same rule the API enforces. */
 function phoneError(value: string): string | null {
@@ -23,6 +25,25 @@ export default function ProfilePage(): React.ReactElement {
   const [password, setPassword] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [verificationMessage, setVerificationMessage] = useState("");
+  const [sendingVerification, setSendingVerification] = useState(false);
+
+  async function requestVerification(): Promise<void> {
+    setSendingVerification(true);
+    setVerificationMessage("");
+    try {
+      await api.auth.requestEmailVerification();
+      setVerificationMessage("Check your inbox for the verification link.");
+    } catch (error) {
+      setVerificationMessage(
+        error instanceof GemApiError && error.code === "RATE_LIMITED"
+          ? "Wait a minute before requesting another link."
+          : "Couldn’t send the verification email. Please try again later.",
+      );
+    } finally {
+      setSendingVerification(false);
+    }
+  }
 
   async function onDelete(): Promise<void> {
     setDeleteError(null);
@@ -93,7 +114,9 @@ export default function ProfilePage(): React.ReactElement {
           </div>
           <div className="row between">
             <span className="muted">Email</span>
-            <span>{user.email}</span>
+            <span>
+              {user.email} {user.emailVerified && <span className="pill">Email verified</span>}
+            </span>
           </div>
           <div className="row between">
             <span className="muted">Contact</span>
@@ -108,8 +131,22 @@ export default function ProfilePage(): React.ReactElement {
             <span className="pill">{user.role}</span>
           </div>
         </dl>
+        {user.emailVerified === false && (
+          <div style={{ marginTop: 12 }}>
+            <button
+              className="btn"
+              type="button"
+              disabled={sendingVerification}
+              onClick={() => void requestVerification()}
+            >
+              {sendingVerification ? "Sending…" : "Send email verification link"}
+            </button>
+            <p role="status">{verificationMessage}</p>
+          </div>
+        )}
       </div>
 
+      <SellerVerificationCard />
       <form className="card" style={{ marginTop: 16 }} onSubmit={(e) => void onSave(e)}>
         <h3>Edit profile</h3>
         <p className="hint">

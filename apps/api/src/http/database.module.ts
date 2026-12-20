@@ -152,8 +152,9 @@ import {
     },
     {
       provide: AUCTIONS_SERVICE,
-      useFactory: (db: Db) => createAuctionsService({ db }),
-      inject: [DB],
+      useFactory: (db: Db, config: AuthConfig) =>
+        createAuctionsService({ db, bidderAliasSecret: config.jwtAccessSecret }),
+      inject: [DB, AUTH_CONFIG],
     },
     {
       provide: NOTIFICATIONS_SERVICE,

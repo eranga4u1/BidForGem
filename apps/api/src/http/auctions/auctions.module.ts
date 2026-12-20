@@ -7,9 +7,10 @@ import { AuctionCloserService } from "./auction-closer.service.js";
 import { AuctionScheduler } from "./auction-scheduler.service.js";
 import { AuctionsController } from "./auctions.controller.js";
 import { AuctionsGateway } from "./auctions.gateway.js";
+import { SellerRatingsController } from "./seller-ratings.controller.js";
 
 @Module({
-  controllers: [AuctionsController],
+  controllers: [AuctionsController, SellerRatingsController],
   providers: [
     AuctionsGateway,
     // In-app (socket) + email compose into the one dispatcher the app injects.

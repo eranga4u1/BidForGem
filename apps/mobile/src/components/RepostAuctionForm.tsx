@@ -39,6 +39,7 @@ export function RepostAuctionForm({
   const [reserve, setReserve] = useState(() =>
     auction.reservePrice === null ? "" : amountForInput(auction.reservePrice),
   );
+  const [reserveHidden, setReserveHidden] = useState(auction.reserveHidden ?? false);
   const previousDuration = Math.round((auction.endAt.getTime() - auction.startAt.getTime()) / 1000);
   const validPreviousDuration =
     previousDuration >= AUCTION_MIN_DURATION_SECONDS &&
@@ -90,7 +91,7 @@ export function RepostAuctionForm({
         startPrice,
         minIncrement,
         durationSeconds,
-        ...(reservePrice === undefined ? {} : { reservePrice }),
+        ...(reservePrice === undefined ? {} : { reservePrice, reserveHidden }),
         antiSnipeWindowSeconds: auction.antiSnipeWindowSeconds,
         antiSnipeExtendSeconds: auction.antiSnipeExtendSeconds,
       });
@@ -138,6 +139,19 @@ export function RepostAuctionForm({
           />
         </View>
       ))}
+      {!!reserve.trim() && (
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: reserveHidden, disabled: posting }}
+          disabled={posting}
+          onPress={() => setReserveHidden((hidden) => !hidden)}
+          style={[styles.option, reserveHidden && styles.selectedOption]}
+        >
+          <Text style={[styles.optionText, reserveHidden && styles.selectedText]}>
+            Hide reserve amount from buyers
+          </Text>
+        </Pressable>
+      )}
       <Text style={s.label}>Duration</Text>
       <View style={styles.options}>
         {durationOptions.map(({ label, seconds }) => {

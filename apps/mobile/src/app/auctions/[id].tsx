@@ -7,6 +7,7 @@ import { EmptyState } from "@/components/EmptyState";
 import { GemThumb } from "@/components/GemThumb";
 import { PulseDot } from "@/components/PulseDot";
 import { RepostAuctionForm } from "@/components/RepostAuctionForm";
+import { SellerRatingCard } from "@/components/SellerRatingCard";
 import { Skeleton } from "@/components/Skeleton";
 import { StatusPill } from "@/components/StatusPill";
 import { api, tokens } from "@/lib/api";
@@ -169,6 +170,10 @@ export default function AuctionScreen(): React.ReactElement {
       {gem.seller ? (
         <SellerCard seller={gem.seller} onSignIn={() => router.push("/login")} />
       ) : null}
+      <SellerRatingCard
+        key={`${auction.id}:${auction.status}:${auction.bidCount}:${user?.id ?? ""}`}
+        auctionId={auction.id}
+      />
 
       <View style={styles.card}>
         <View style={styles.statsRow}>
@@ -375,6 +380,8 @@ function SellerCard({
         <Text style={styles.k}>Seller</Text>
         <Text style={styles.sellerName}>{seller.name}</Text>
       </View>
+      {seller.identityVerified && <Text style={styles.sellerName}>✓ Identity verified</Text>}
+      {seller.licensedDealer && <Text style={styles.sellerName}>✓ Licensed dealer</Text>}
       {seller.phones === null ? (
         <Pressable onPress={onSignIn} hitSlop={8}>
           <Text style={styles.phoneLink}>Sign in to see contact numbers</Text>

@@ -9,6 +9,10 @@ const store = vi.hoisted(() => ({
   placeBid: vi.fn(),
   get: vi.fn(),
   bids: vi.fn(),
+  sellerRating: vi
+    .fn()
+    .mockResolvedValue({ average: null, count: 0, canRate: false, myScore: null }),
+  rateSeller: vi.fn(),
 }));
 
 vi.mock("@/lib/useAuctionSocket", () => ({
@@ -21,7 +25,13 @@ vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@gem/api-client")>("@gem/api-client");
   return {
     api: {
-      auctions: { get: store.get, bids: store.bids, placeBid: store.placeBid },
+      auctions: {
+        get: store.get,
+        bids: store.bids,
+        placeBid: store.placeBid,
+        sellerRating: store.sellerRating,
+        rateSeller: store.rateSeller,
+      },
       media: { readUrl: vi.fn() },
     },
     tokens: { access: "token", refresh: null },
@@ -79,6 +89,25 @@ const bidder: PublicUser = {
 };
 
 describe("AuctionRoom", () => {
+  it("lets an eligible winner submit a seller rating", async () => {
+    const sold = makeAuction({ status: "sold" });
+    store.get.mockResolvedValue(sold);
+    store.bids.mockResolvedValue({ items: [], limit: 20, offset: 0 });
+    store.sellerRating.mockResolvedValueOnce({
+      average: null,
+      count: 0,
+      canRate: true,
+      myScore: null,
+    });
+    store.rateSeller.mockResolvedValueOnce({ average: 4, count: 1, canRate: true, myScore: 4 });
+    render(<AuctionRoom auction={sold} gem={gem} user={bidder} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Rate seller 4 out of 5" }));
+    expect(store.rateSeller).toHaveBeenCalledWith(sold.id, 4);
+    expect(await screen.findByText("Rating saved.")).toBeTruthy();
+    expect(screen.getByText("4.0 out of 5 · 1 rating")).toBeTruthy();
+  });
+
   it("rolls back the optimistic bid and shows the reason when the server rejects", async () => {
     store.get.mockResolvedValue(makeAuction());
     store.bids.mockResolvedValue({ items: [], limit: 20, offset: 0 });
@@ -120,6 +149,7 @@ describe("AuctionRoom", () => {
     expect(screen.getByTestId("current-bid").textContent).toMatch(/20\.00/);
     expect(screen.getByTestId("bid-count").textContent).toMatch(/^2 bids/);
     expect(screen.getByText("Grace")).toBeTruthy();
+    await screen.findByText("No ratings yet");
     // No refetch was triggered by the event.
     expect(store.get).not.toHaveBeenCalled();
   });

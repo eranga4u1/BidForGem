@@ -8,6 +8,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -43,6 +44,13 @@ export const users = pgTable("users", {
   googleSubject: text("google_subject").unique(),
   role: userRole("role").notNull().default("user"),
   verified: boolean("verified").notNull().default(false),
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+  identityVerifiedAt: timestamp("identity_verified_at", { withTimezone: true }),
+  dealerLicenceExpiresAt: timestamp("dealer_licence_expires_at", { withTimezone: true }),
+  emailVerificationTokenHash: text("email_verification_token_hash").unique(
+    "users_email_verification_token_hash_uq",
+  ),
+  emailVerificationExpiresAt: timestamp("email_verification_expires_at", { withTimezone: true }),
   // Contact numbers shown to signed-in viewers on the seller's listings.
   // Optional at sign-up; required (at least one) before publishing a listing.
   phone: text("phone"),
@@ -50,6 +58,28 @@ export const users = pgTable("users", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 });
+
+export const sellerVerificationReviews = pgTable(
+  "seller_verification_reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sellerId: uuid("seller_id")
+      .notNull()
+      .references(() => users.id),
+    reviewerId: uuid("reviewer_id")
+      .notNull()
+      .references(() => users.id),
+    kind: text("kind").notNull(),
+    decision: text("decision").notNull(),
+    evidenceReference: text("evidence_reference"),
+    paymentReference: text("payment_reference"),
+    feeMinorUnits: integer("fee_minor_units"),
+    licenceExpiresAt: timestamp("licence_expires_at", { withTimezone: true }),
+    reason: text("reason"),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("seller_verification_reviews_seller_idx").on(t.sellerId)],
+);
 
 export const googleAuthChallenges = pgTable(
   "google_auth_challenges",
@@ -119,6 +149,7 @@ export const auctions = pgTable(
       .references(() => gems.id),
     startPrice: bigint("start_price", { mode: "number" }).notNull(),
     reservePrice: bigint("reserve_price", { mode: "number" }),
+    reserveHidden: boolean("reserve_hidden").notNull().default(false),
     minIncrement: bigint("min_increment", { mode: "number" }).notNull(),
     currency: text("currency").notNull(),
     startAt: timestamp("start_at", { withTimezone: true }).notNull(),
@@ -144,6 +175,27 @@ export const auctions = pgTable(
     check("auctions_anti_snipe_extend_nonneg", sql`${t.antiSnipeExtendSeconds} >= 0`),
     index("auctions_status_end_at_idx").on(t.status, t.endAt),
     index("auctions_gem_status_idx").on(t.gemId, t.status),
+  ],
+);
+
+export const sellerRatings = pgTable(
+  "seller_ratings",
+  {
+    auctionId: uuid("auction_id")
+      .notNull()
+      .references(() => auctions.id),
+    bidderId: uuid("bidder_id")
+      .notNull()
+      .references(() => users.id),
+    sellerId: uuid("seller_id")
+      .notNull()
+      .references(() => users.id),
+    score: integer("score").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.auctionId, t.bidderId] }),
+    check("seller_ratings_score_check", sql`${t.score} BETWEEN 1 AND 5`),
+    index("seller_ratings_seller_id_idx").on(t.sellerId),
   ],
 );
 

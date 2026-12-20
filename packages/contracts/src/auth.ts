@@ -161,6 +161,7 @@ export const publicUserSchema = z.object({
   email: z.email(),
   role: userRoleSchema,
   verified: z.boolean(),
+  emailVerified: z.boolean().optional(),
   /**
    * The user's own contact numbers (this shape is only ever the caller's own).
    * Default to null when absent so a client that's deployed ahead of the API
