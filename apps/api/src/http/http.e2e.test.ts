@@ -22,6 +22,53 @@ afterAll(async () => {
 
 const http = () => request(api.app.getHttpServer());
 
+it("allows bidders to rate the seller and counts each bidder's edits once", async () => {
+  const { seller, auctionId } = await sellerWithAuction();
+  const winner = await register();
+  const losingBidder = await register();
+  const other = await register();
+  const path = `/auctions/${auctionId}/seller-rating`;
+  const put = (token: string, score: number) =>
+    http().put(path).set("authorization", `Bearer ${token}`).send({ score });
+
+  expect((await put(winner.token, 5)).status).toBe(403);
+  expect((await bid(auctionId, losingBidder.token, 1000)).status).toBe(201);
+  expect((await put(losingBidder.token, 5)).body).toEqual({
+    average: 5,
+    count: 1,
+    canRate: true,
+    myScore: 5,
+  });
+  expect((await bid(auctionId, winner.token, 1100)).status).toBe(201);
+  await api.db
+    .update(auctions)
+    .set({ endAt: new Date(Date.now() - 1000), startAt: new Date(Date.now() - 10_000) })
+    .where(eq(auctions.id, auctionId));
+  expect(await closeAuction(api.db, auctionId)).toMatchObject({ ok: true, outcome: "sold" });
+  expect((await put(seller.token, 5)).status).toBe(403);
+  expect((await put(other.token, 5)).status).toBe(403);
+  expect((await http().put(path).send({ score: 5 })).status).toBe(401);
+  expect((await put(winner.token, 6)).status).toBe(400);
+  expect((await put(winner.token, 5)).body).toEqual({
+    average: 5,
+    count: 2,
+    canRate: true,
+    myScore: 5,
+  });
+  expect((await put(winner.token, 3)).body).toEqual({
+    average: 4,
+    count: 2,
+    canRate: true,
+    myScore: 3,
+  });
+  expect((await http().get(path)).body).toEqual({
+    average: 4,
+    count: 2,
+    canRate: false,
+    myScore: null,
+  });
+});
+
 interface Registered {
   token: string;
   id: string;
@@ -301,8 +348,16 @@ describe("API e2e (HTTP + Socket.IO)", () => {
     const payload = await received;
     expect(payload.auctionId).toBe(a.auctionId);
     expect(payload.amount).toBe(1000);
-    expect(payload.bidderDisplayName).toBe(bidder.name);
+    expect(payload.bidderDisplayName).toMatch(/^Bidder [0-9A-F]{12}$/);
+    const historyA = await http().get(`/auctions/${a.auctionId}/bids`);
+    expect(historyA.status).toBe(200);
+    expect(historyA.body.items[0].bidderDisplayName).toBe(payload.bidderDisplayName);
     await silent;
+
+    expect((await bid(b.auctionId, bidder.token, 1000)).status).toBe(201);
+    const historyB = await http().get(`/auctions/${b.auctionId}/bids`);
+    expect(historyB.status).toBe(200);
+    expect(historyB.body.items[0].bidderDisplayName).not.toBe(payload.bidderDisplayName);
 
     clientA.disconnect();
     clientB.disconnect();
@@ -339,6 +394,7 @@ describe("API e2e (HTTP + Socket.IO)", () => {
     const json = JSON.stringify(payload);
     expect(json).not.toContain(bidder.id);
     expect(json).not.toContain(bidder.email);
+    expect(payload.bidderDisplayName).not.toBe(bidder.name);
     client.disconnect();
   });
 

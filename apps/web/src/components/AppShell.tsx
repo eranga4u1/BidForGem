@@ -52,6 +52,9 @@ export function AppShell({ children }: { children: React.ReactNode }): React.Rea
             {status === "authenticated" && <NavLink href="/gems/new" label="Sell" />}
             {status === "authenticated" && <NavLink href="/listings" label="My listings" />}
             {status === "authenticated" && <NavLink href="/bids" label="My bids" />}
+            {user?.role === "admin" && (
+              <NavLink href="/admin/seller-verification" label="Seller verification" />
+            )}
             {status === "authenticated" && (
               <Link
                 href="/notifications"

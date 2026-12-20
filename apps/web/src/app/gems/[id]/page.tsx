@@ -116,6 +116,8 @@ function SellerCard({ seller, gemId }: { seller: GemSeller; gemId: string }): Re
       <div className="row between">
         <span className="muted">Seller</span>
         <strong>{seller.name}</strong>
+        {seller.identityVerified && <span className="pill">Identity verified</span>}
+        {seller.licensedDealer && <span className="pill">Licensed dealer</span>}
       </div>
       <div className="row between" style={{ marginTop: 8, alignItems: "flex-start" }}>
         <span className="muted">Contact</span>

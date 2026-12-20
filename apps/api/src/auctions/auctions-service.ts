@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { and, desc, eq, inArray, isNotNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import {
   auctionFilterSchema,
@@ -9,7 +10,7 @@ import {
   type PublicAuction,
 } from "@gem/contracts";
 import type { ZodError } from "zod";
-import { auctions, bids, gems, media, users } from "../db/schema.js";
+import { auctions, bids, gems, media } from "../db/schema.js";
 import { gemVisibleTo, isDeleted, loadGem, type Db } from "../gems/access.js";
 import { toBidHistoryItem, toPublicAuction } from "./mappers.js";
 
@@ -78,14 +79,25 @@ export interface AuctionsService {
     viewerId?: string | null,
   ): Promise<BidHistoryResult>;
   listMyBids(userId: string, query: unknown): Promise<MyBidsResult>;
+  publicBidderName(auctionId: string, bidderId: string): string;
 }
 
 export interface AuctionsServiceDeps {
   db: Db;
+  bidderAliasSecret: string;
 }
 
 export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsService {
-  const { db } = deps;
+  const { db, bidderAliasSecret } = deps;
+
+  function publicBidderName(auctionId: string, bidderId: string): string {
+    const alias = createHmac("sha256", bidderAliasSecret)
+      .update(`bidder-alias:${auctionId}:${bidderId}`)
+      .digest("hex")
+      .slice(0, 12)
+      .toUpperCase();
+    return `Bidder ${alias}`;
+  }
 
   const countBids = (auctionId: string): Promise<number> =>
     db.$count(bids, eq(bids.auctionId, auctionId));
@@ -99,6 +111,7 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
   };
 
   return {
+    publicBidderName,
     async create(sellerId, rawInput) {
       const parsed = createAuctionInputSchema.safeParse(rawInput);
       if (!parsed.success) {
@@ -154,6 +167,7 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
             gemId: input.gemId,
             startPrice: input.startPrice,
             reservePrice: input.reservePrice ?? null,
+            reserveHidden: input.reservePrice !== undefined && input.reserveHidden === true,
             minIncrement: input.minIncrement,
             currency: input.currency,
             startAt,
@@ -168,19 +182,26 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
           })
           .returning();
         if (!row) throw new Error("Auction insert returned no row");
-        return { ok: true, auction: toPublicAuction(row, 0) };
+        return { ok: true, auction: toPublicAuction(row, 0, true) };
       });
     },
 
     async get(auctionId, viewerId = null) {
       const [row] = await db
-        .select({ auction: auctions })
+        .select({ auction: auctions, sellerId: gems.sellerId })
         .from(auctions)
         .innerJoin(gems, eq(gems.id, auctions.gemId))
         .where(and(eq(auctions.id, auctionId), auctionVisibleTo(viewerId)))
         .limit(1);
       if (!row) return { ok: false, reason: "NOT_FOUND" };
-      return { ok: true, auction: toPublicAuction(row.auction, await countBids(auctionId)) };
+      return {
+        ok: true,
+        auction: toPublicAuction(
+          row.auction,
+          await countBids(auctionId),
+          viewerId === row.sellerId,
+        ),
+      };
     },
 
     async list(rawFilters) {
@@ -232,7 +253,7 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
         .where(eq(auctions.id, auctionId))
         .returning();
       if (!updated) throw new Error("Auction cancel returned no row");
-      return { ok: true, auction: toPublicAuction(updated, 0) };
+      return { ok: true, auction: toPublicAuction(updated, 0, true) };
     },
 
     async bidHistory(auctionId, rawQuery, viewerId = null) {
@@ -253,10 +274,9 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
           id: bids.id,
           amount: bids.amount,
           createdAt: bids.createdAt,
-          bidderDisplayName: users.name,
+          bidderId: bids.bidderId,
         })
         .from(bids)
-        .innerJoin(users, eq(users.id, bids.bidderId))
         .where(eq(bids.auctionId, auctionId))
         // Newest first; amount as a deterministic tiebreaker for same-ms inserts.
         .orderBy(desc(bids.createdAt), desc(bids.amount))
@@ -265,7 +285,12 @@ export function createAuctionsService(deps: AuctionsServiceDeps): AuctionsServic
 
       return {
         ok: true,
-        items: rows.map(toBidHistoryItem),
+        items: rows.map((row) =>
+          toBidHistoryItem({
+            ...row,
+            bidderDisplayName: publicBidderName(auctionId, row.bidderId),
+          }),
+        ),
         limit: parsed.data.limit,
         offset: parsed.data.offset,
       };

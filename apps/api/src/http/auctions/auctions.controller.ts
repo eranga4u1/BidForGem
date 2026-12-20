@@ -119,13 +119,13 @@ export class AuctionsController {
     });
     if (!result.ok) throw httpForReason(result.reason);
 
-    // Broadcast only after the transaction has committed. No PII — display name only.
+    // Broadcast the same auction-scoped bidder alias used in bid history.
     const bidCount = await this.db.$count(bids, eq(bids.auctionId, id));
     const endAtIso = result.auction.endAt.toISOString();
     this.gateway.emitBidPlaced({
       auctionId: id,
       amount: result.bid.amount,
-      bidderDisplayName: user.name,
+      bidderDisplayName: this.auctions.publicBidderName(id, user.id),
       highestBid: result.auction.highestBid ?? result.bid.amount,
       bidCount,
       endAt: endAtIso,

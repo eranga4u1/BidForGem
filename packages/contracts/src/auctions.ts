@@ -1,6 +1,15 @@
 import { z } from "zod";
 import { listResponseSchema } from "./envelopes.js";
 
+export const sellerRatingInputSchema = z.object({ score: z.number().int().min(1).max(5) });
+export const sellerRatingResponseSchema = z.object({
+  average: z.number().min(1).max(5).nullable(),
+  count: z.number().int().nonnegative(),
+  canRate: z.boolean(),
+  myScore: sellerRatingInputSchema.shape.score.nullable(),
+});
+export type SellerRating = z.infer<typeof sellerRatingResponseSchema>;
+
 export const auctionStatusSchema = z.enum(["scheduled", "active", "closed", "canceled", "sold"]);
 export type AuctionStatus = z.infer<typeof auctionStatusSchema>;
 
@@ -35,6 +44,7 @@ export const createAuctionInputSchema = z.object({
   gemId: z.uuid(),
   startPrice: z.number().int().nonnegative(),
   reservePrice: z.number().int().nonnegative().optional(),
+  reserveHidden: z.boolean().optional(),
   minIncrement: z.number().int().positive(),
   currency: currencySchema,
   durationSeconds: z
@@ -86,6 +96,7 @@ export const publicAuctionSchema = z.object({
   currency: z.string(),
   startPrice: z.number().int(),
   reservePrice: z.number().int().nullable(),
+  reserveHidden: z.boolean().optional(),
   minIncrement: z.number().int(),
   startAt: z.coerce.date(),
   endAt: z.coerce.date(),

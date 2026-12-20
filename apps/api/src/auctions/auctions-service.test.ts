@@ -18,7 +18,7 @@ describe("AuctionsService", () => {
     const t = await makeTestDb();
     db = t.db;
     close = t.close;
-    service = createAuctionsService({ db });
+    service = createAuctionsService({ db, bidderAliasSecret: "test-alias-secret" });
     sellerId = (await insertUser(db, { name: "Seller" })).id;
     otherId = (await insertUser(db, { name: "Other" })).id;
   });
@@ -54,6 +54,29 @@ describe("AuctionsService", () => {
         expect(res.auction.startPrice).toBe(1000);
         expect(res.auction.bidCount).toBe(0);
       }
+    });
+
+    it("shows a hidden reserve only to the seller", async () => {
+      const gem = await insertGem(db, sellerId, { status: "active" });
+      const created = await service.create(sellerId, {
+        ...baseInput(gem.id),
+        reservePrice: 2500,
+        reserveHidden: true,
+      });
+      if (!created.ok) throw new Error("Auction creation failed");
+      expect(created.auction.reservePrice).toBe(2500);
+      expect(await service.get(created.auction.id, sellerId)).toMatchObject({
+        auction: { reservePrice: 2500, reserveHidden: true },
+      });
+      expect(await service.get(created.auction.id, otherId)).toMatchObject({
+        auction: { reservePrice: null, reserveHidden: true },
+      });
+      expect(await service.get(created.auction.id)).toMatchObject({
+        auction: { reservePrice: null },
+      });
+      expect(await service.list({ gemId: gem.id })).toMatchObject({
+        items: [{ id: created.auction.id, reservePrice: null }],
+      });
     });
 
     it("rejects a non-owner", async () => {
@@ -276,7 +299,7 @@ describe("AuctionsService", () => {
         expect(page.items).toHaveLength(2);
         // Newest first: amounts 1200 then 1100.
         expect(page.items.map((b) => b.amount)).toEqual([1200, 1100]);
-        expect(page.items[0]?.bidderDisplayName).toBe("Bidder 2");
+        expect(page.items[0]?.bidderDisplayName).toMatch(/^Bidder [0-9A-F]{12}$/);
       }
     });
 

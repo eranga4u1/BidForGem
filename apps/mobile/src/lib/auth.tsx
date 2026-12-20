@@ -13,6 +13,7 @@ interface AuthContextValue {
   register: (name: string, email: string, password: string, phone?: string) => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: (proof: string | GoogleCredential) => Promise<void>;
+  refreshEmailVerification: () => Promise<void>;
   /** Save name + contact numbers ("" clears a number). */
   updateProfile: (input: { name: string; phone: string; phone2: string }) => Promise<void>;
 }
@@ -92,6 +93,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
     [],
   );
 
+  const refreshEmailVerification = useCallback(async (): Promise<void> => {
+    const account = await api.auth.me();
+    setUser((current) =>
+      current?.id === account.id && account.emailVerified && !current.emailVerified
+        ? { ...current, emailVerified: true }
+        : current,
+    );
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       user,
@@ -103,6 +113,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
       logout,
       deleteAccount,
       updateProfile,
+      refreshEmailVerification,
     }),
     [
       user,
@@ -114,6 +125,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
       logout,
       deleteAccount,
       updateProfile,
+      refreshEmailVerification,
     ],
   );
 

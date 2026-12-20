@@ -11,6 +11,8 @@ import {
   mediaReadUrlResponseSchema,
   auctionResponseSchema,
   auctionListResponseSchema,
+  sellerRatingResponseSchema,
+  sellerVerificationStatusSchema,
   bidHistoryResponseSchema,
   notificationListResponseSchema,
   myBidsResponseSchema,
@@ -34,6 +36,9 @@ import {
   type PublicMedia,
   type PublicNotification,
   type PublicUser,
+  type SellerRating,
+  type SellerVerificationStatus,
+  type SellerVerificationReview,
   type UploadTicket,
 } from "@gem/contracts";
 import { GemApiError, SchemaMismatchError, UnauthenticatedError } from "./errors.js";
@@ -88,6 +93,8 @@ export interface GemApiClient {
     deleteAccount(proof: string | GoogleCredential, opts?: RequestOptions): Promise<void>;
     forgotPassword(email: string, opts?: RequestOptions): Promise<void>;
     resetPassword(token: string, password: string, opts?: RequestOptions): Promise<void>;
+    requestEmailVerification(opts?: RequestOptions): Promise<void>;
+    confirmEmailVerification(token: string, opts?: RequestOptions): Promise<void>;
   };
   gems: {
     list(filter?: Query, opts?: RequestOptions): Promise<Page<PublicGem>>;
@@ -121,6 +128,8 @@ export interface GemApiClient {
     cancel(id: string, opts?: RequestOptions): Promise<PublicAuction>;
     bids(id: string, query?: Query, opts?: RequestOptions): Promise<Page<BidHistoryItem>>;
     placeBid(id: string, amount: number, opts?: RequestOptions): Promise<PublicAuction>;
+    sellerRating(id: string, opts?: RequestOptions): Promise<SellerRating>;
+    rateSeller(id: string, score: number, opts?: RequestOptions): Promise<SellerRating>;
     /** The signed-in user's bids across auctions (one row per auction). */
     myBids(query?: Query, opts?: RequestOptions): Promise<Page<MyBid>>;
   };
@@ -130,10 +139,19 @@ export interface GemApiClient {
     markAllRead(opts?: RequestOptions): Promise<void>;
   };
   admin: {
+    sellerVerification(id: string, opts?: RequestOptions): Promise<SellerVerificationStatus>;
+    reviewSellerVerification(
+      id: string,
+      input: SellerVerificationReview,
+      opts?: RequestOptions,
+    ): Promise<SellerVerificationStatus>;
     updatePostingFee(
       input: PostingFeeUpdateInput,
       opts?: RequestOptions,
     ): Promise<PostingFeeSettings>;
+  };
+  sellerVerification: {
+    me(opts?: RequestOptions): Promise<SellerVerificationStatus>;
   };
 }
 
@@ -391,6 +409,22 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
           schema: okResponseSchema,
           signal: opts?.signal,
         }).then(() => undefined),
+      requestEmailVerification: (opts) =>
+        request({
+          method: "POST",
+          path: "/auth/email-verification/request",
+          schema: okResponseSchema,
+          auth: "required",
+          signal: opts?.signal,
+        }).then(() => undefined),
+      confirmEmailVerification: (token, opts) =>
+        request({
+          method: "POST",
+          path: "/auth/email-verification/confirm",
+          body: { token },
+          schema: okResponseSchema,
+          signal: opts?.signal,
+        }).then(() => undefined),
     },
 
     gems: {
@@ -540,6 +574,22 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
           auth: "required",
           signal: opts?.signal,
         }).then((r) => r.auction),
+      sellerRating: (id, opts) =>
+        request({
+          path: `/auctions/${id}/seller-rating`,
+          schema: sellerRatingResponseSchema,
+          auth: "optional",
+          signal: opts?.signal,
+        }),
+      rateSeller: (id, score, opts) =>
+        request({
+          method: "PUT",
+          path: `/auctions/${id}/seller-rating`,
+          body: { score },
+          schema: sellerRatingResponseSchema,
+          auth: "required",
+          signal: opts?.signal,
+        }),
       myBids: (query, opts) =>
         request({
           path: "/auctions/my-bids",
@@ -577,7 +627,32 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
         }).then(() => undefined),
     },
 
+    sellerVerification: {
+      me: (opts) =>
+        request({
+          path: "/seller-verification/me",
+          auth: "required",
+          schema: sellerVerificationStatusSchema,
+          signal: opts?.signal,
+        }),
+    },
     admin: {
+      sellerVerification: (id, opts) =>
+        request({
+          path: `/seller-verification/admin/${id}`,
+          auth: "required",
+          schema: sellerVerificationStatusSchema,
+          signal: opts?.signal,
+        }),
+      reviewSellerVerification: (id, input, opts) =>
+        request({
+          method: "POST",
+          path: `/seller-verification/admin/${id}`,
+          body: input,
+          auth: "required",
+          schema: sellerVerificationStatusSchema,
+          signal: opts?.signal,
+        }),
       updatePostingFee: (input, opts) =>
         request({
           method: "PATCH",

@@ -13,6 +13,7 @@ export function toPublicUser(row: User): PublicUser {
     email: row.email,
     role: row.role,
     verified: row.verified,
+    emailVerified: row.emailVerifiedAt !== null,
     phone: row.phone,
     phone2: row.phone2,
     hasPassword: row.passwordHash !== null,

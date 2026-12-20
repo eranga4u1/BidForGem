@@ -3,8 +3,17 @@ import type { INestApplication } from "@nestjs/common";
 import { IoAdapter } from "@nestjs/platform-socket.io";
 import { Test } from "@nestjs/testing";
 import type { RateLimiter } from "../auth/rate-limit.js";
+import type { EmailConfig } from "../email/config.js";
+import type { EmailProvider } from "../email/provider.js";
 import { AppModule } from "../http/app.module.js";
-import { AUTH_CONFIG, DB, RATE_LIMITER, STORAGE } from "../http/tokens.js";
+import {
+  AUTH_CONFIG,
+  DB,
+  EMAIL_CONFIG,
+  EMAIL_PROVIDER,
+  RATE_LIMITER,
+  STORAGE,
+} from "../http/tokens.js";
 import { createMemoryStorage } from "../storage/memory-provider.js";
 import type { StorageProvider } from "../storage/provider.js";
 import { makeTestAuthConfig } from "./auth-helpers.js";
@@ -23,6 +32,7 @@ export interface MakeTestApiOptions {
   /** Storage provider to bind; defaults to the in-memory fake. Pass the local
    *  provider to exercise the real PUT→serve HTTP round-trip. */
   storage?: StorageProvider;
+  email?: { config: EmailConfig; provider: EmailProvider };
 }
 
 /**
@@ -35,7 +45,7 @@ export async function makeTestApi(opts: MakeTestApiOptions = {}): Promise<TestAp
   const storage = opts.storage ?? createMemoryStorage();
   const config = makeTestAuthConfig();
 
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+  const moduleBuilder = Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(DB)
     .useValue(db)
     .overrideProvider(STORAGE)
@@ -44,8 +54,12 @@ export async function makeTestApi(opts: MakeTestApiOptions = {}): Promise<TestAp
     .useValue(config)
     // Disable rate limiting in tests (many registrations share one IP).
     .overrideProvider(RATE_LIMITER)
-    .useValue({ hit: () => true } satisfies RateLimiter)
-    .compile();
+    .useValue({ hit: () => true } satisfies RateLimiter);
+  if (opts.email) {
+    moduleBuilder.overrideProvider(EMAIL_CONFIG).useValue(opts.email.config);
+    moduleBuilder.overrideProvider(EMAIL_PROVIDER).useValue(opts.email.provider);
+  }
+  const moduleRef = await moduleBuilder.compile();
 
   const app = moduleRef.createNestApplication();
   app.useWebSocketAdapter(new IoAdapter(app));

@@ -1,8 +1,15 @@
 "use client";
 
-import type { BidHistoryItem, PublicAuction, PublicGem, PublicUser } from "@gem/contracts";
+import type {
+  BidHistoryItem,
+  PublicAuction,
+  PublicGem,
+  PublicGemDetail,
+  PublicUser,
+} from "@gem/contracts";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { SellerRatingCard } from "./SellerRatingCard";
 import { api, tokens } from "@/lib/api";
 import { GemApiError } from "@/lib/auth";
 import { formatMoney } from "@/lib/format";
@@ -41,7 +48,7 @@ export function AuctionRoom({
   user,
 }: {
   auction: PublicAuction;
-  gem: PublicGem;
+  gem: PublicGem | PublicGemDetail;
   user: PublicUser | null;
 }): React.ReactElement {
   const [auction, setAuction] = useState<PublicAuction>(initial);
@@ -166,7 +173,18 @@ export function AuctionRoom({
               {ended ? auction.status : "live"}
             </span>
           </div>
+          {"seller" in gem && gem.seller && (
+            <div className="row wrap">
+              <span>{gem.seller.name}</span>
+              {gem.seller.identityVerified && <span className="pill">Identity verified</span>}
+              {gem.seller.licensedDealer && <span className="pill">Licensed dealer</span>}
+            </div>
+          )}
 
+          <SellerRatingCard
+            key={`${auction.id}:${auction.status}:${auction.bidCount}:${user?.id ?? ""}`}
+            auctionId={auction.id}
+          />
           <div className="card">
             <div className="row between wrap" style={{ gap: 16 }}>
               <div className="stat">
