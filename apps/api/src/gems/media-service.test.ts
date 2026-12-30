@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { media } from "../db/schema.js";
-import { insertGem, insertUser, makeTestDb, type AnyDb } from "../test/harness.js";
+import { bids, media } from "../db/schema.js";
+import { insertAuction, insertGem, insertUser, makeTestDb, type AnyDb } from "../test/harness.js";
 import { createMemoryStorage, type MemoryStorage } from "../storage/memory-provider.js";
 import { createGemsService } from "./gems-service.js";
 import { createMediaService, type MediaService } from "./media-service.js";
@@ -112,6 +112,18 @@ describe("MediaService", () => {
     });
   });
 
+  it("abandoned uploads release their slot after the URL expires", async () => {
+    const video = { type: "video", mime: "video/mp4", sizeBytes: 5_000_000 };
+    for (let i = 0; i < 3; i++) {
+      expect((await service.requestUpload(sellerId, gemId, video)).ok).toBe(true);
+    }
+    expect(await service.requestUpload(sellerId, gemId, video)).toMatchObject({
+      reason: "MEDIA_LIMIT_REACHED",
+    });
+    await db.update(media).set({ createdAt: new Date(Date.now() - 11 * 60_000) });
+    expect((await service.requestUpload(sellerId, gemId, video)).ok).toBe(true);
+  });
+
   describe("certificate access control", () => {
     const CERT = { type: "certificate" as const, mime: "application/pdf", sizeBytes: 500_000 };
 
@@ -155,6 +167,18 @@ describe("MediaService", () => {
   });
 
   describe("delete", () => {
+    it("keeps completed media once bidding starts", async () => {
+      const req = await service.requestUpload(sellerId, gemId, PHOTO);
+      if (!req.ok) throw new Error("upload refused");
+      await service.completeUpload(sellerId, gemId, req.ticket.mediaId);
+      const auction = await insertAuction(db, gemId);
+      await db.insert(bids).values({ auctionId: auction.id, bidderId: otherId, amount: 2000 });
+      expect(await service.deleteMedia(sellerId, gemId, req.ticket.mediaId)).toEqual({
+        ok: false,
+        reason: "GEM_NOT_EDITABLE",
+      });
+    });
+
     it("removes the media row and object; non-owner is rejected", async () => {
       const req = await service.requestUpload(sellerId, gemId, PHOTO);
       if (!req.ok) throw new Error("upload req failed");

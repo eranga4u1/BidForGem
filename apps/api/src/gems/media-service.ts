@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, or } from "drizzle-orm";
 import {
   MEDIA_LIMITS,
   MEDIA_RULES,
@@ -11,7 +11,7 @@ import {
 import type { ZodError } from "zod";
 import { media } from "../db/schema.js";
 import type { StorageProvider, StorageVisibility } from "../storage/provider.js";
-import { isDeleted, loadGem, loadVisibleGem, type Db } from "./access.js";
+import { isDeleted, isGemLocked, loadGem, loadVisibleGem, type Db } from "./access.js";
 import { toPublicMedia } from "./mappers.js";
 
 type Issues = ZodError["issues"];
@@ -37,7 +37,8 @@ export type RequestUploadResult =
 export type CompleteUploadResult =
   { ok: true; media: PublicMedia } | { ok: false; reason: "NOT_FOUND" | "FORBIDDEN" };
 
-export type DeleteMediaResult = { ok: true } | { ok: false; reason: "NOT_FOUND" | "FORBIDDEN" };
+export type DeleteMediaResult =
+  { ok: true } | { ok: false; reason: "NOT_FOUND" | "FORBIDDEN" | "GEM_NOT_EDITABLE" };
 
 export type ReadUrlResult =
   | { ok: true; url: string; expiresAt: Date | null }
@@ -93,11 +94,19 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
       if (!rule.mimes.includes(mime)) return { ok: false, reason: "UNSUPPORTED_MEDIA_TYPE" };
       if (sizeBytes > rule.maxBytes) return { ok: false, reason: "FILE_TOO_LARGE" };
 
-      // Enforce per-gem, per-type count limits.
+      // Enforce per-gem, per-type count limits. An abandoned upload stops holding
+      // a slot once its URL has expired, or failed attempts would use up the limit.
+      const uploadCutoff = new Date(now().getTime() - UPLOAD_URL_TTL_SECONDS * 1000);
       const existing = await db
         .select({ id: media.id })
         .from(media)
-        .where(and(eq(media.gemId, gemId), eq(media.type, type)));
+        .where(
+          and(
+            eq(media.gemId, gemId),
+            eq(media.type, type),
+            or(eq(media.status, "ready"), gt(media.createdAt, uploadCutoff)),
+          ),
+        );
       if (existing.length >= MEDIA_LIMITS[type]) {
         return { ok: false, reason: "MEDIA_LIMIT_REACHED" };
       }
@@ -171,6 +180,9 @@ export function createMediaService(deps: MediaServiceDeps): MediaService {
         .where(and(eq(media.id, mediaId), eq(media.gemId, gemId)))
         .limit(1);
       if (!row) return { ok: false, reason: "NOT_FOUND" };
+      // Photos, videos and certificates are part of what buyers bid on.
+      if (row.status === "ready" && (await isGemLocked(db, gemId)))
+        return { ok: false, reason: "GEM_NOT_EDITABLE" };
 
       const { visibility } = objectFor(row.type, gemId, mediaId);
       await storage.delete({ key: row.storageKey, visibility });
