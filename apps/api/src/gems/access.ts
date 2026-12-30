@@ -1,7 +1,7 @@
 import { and, eq, exists, inArray, isNull, ne, notExists, or, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { Schema } from "../db/client.js";
-import { auctions, bids, gems, media, type Gem, type Media } from "../db/schema.js";
+import { auctions, bids, gems, media, type Auction, type Gem, type Media } from "../db/schema.js";
 
 export type Db = PgDatabase<PgQueryResultHKT, Schema>;
 
@@ -83,4 +83,22 @@ export async function isGemLocked(db: Db, gemId: string): Promise<boolean> {
     )
     .limit(1);
   return bid !== undefined;
+}
+
+/**
+ * Lock a gem for a seller change. Takes the open auction's row lock first, the
+ * same one bidding and closing use, so the change can't slip in alongside a bid.
+ * Always lock in this order (auction, then gem) to avoid deadlocks.
+ */
+export async function lockGemForChange(
+  tx: Db,
+  gemId: string,
+): Promise<{ gem: Gem | null; openAuctions: Auction[] }> {
+  const openAuctions = await tx
+    .select()
+    .from(auctions)
+    .where(and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])))
+    .for("update");
+  const [gem] = await tx.select().from(gems).where(eq(gems.id, gemId)).for("update");
+  return { gem: gem ?? null, openAuctions };
 }

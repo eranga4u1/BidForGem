@@ -1,6 +1,8 @@
 import { createHmac } from "node:crypto";
 import type {
   DeleteRequest,
+  PromoteUploadRequest,
+  PromoteUploadResult,
   ReadUrlRequest,
   StorageVisibility,
   UploadTarget,
@@ -57,6 +59,15 @@ export function createLocalStorage(options: LocalStorageOptions): LocalStoragePr
       const expires = Date.now() + req.expiresInSeconds * 1000;
       const token = sign(req.key, expires);
       return Promise.resolve(`${objectUrl(req.key)}&expires=${expires}&token=${token}`);
+    },
+    promoteUpload(req: PromoteUploadRequest): Promise<PromoteUploadResult> {
+      const staged = objects.get(req.from);
+      if (!staged || staged.bytes.length === 0)
+        return Promise.resolve({ ok: false, reason: "MISSING" });
+      if (staged.bytes.length > req.maxSizeBytes)
+        return Promise.resolve({ ok: false, reason: "TOO_LARGE" });
+      objects.set(req.to, { bytes: staged.bytes, contentType: req.contentType });
+      return Promise.resolve({ ok: true, sizeBytes: staged.bytes.length });
     },
     delete(req: DeleteRequest): Promise<void> {
       objects.delete(req.key);

@@ -87,6 +87,34 @@ describe("media upload — real HTTP round trip (local storage)", () => {
     expect(getRes.body.equals(bytes)).toBe(true);
   });
 
+  it("serves the declared type and the original bytes after a later re-upload", async () => {
+    const s = await seller();
+    const gem = await insertGem(api.db, s.id, { status: "active" });
+    const auth = `Bearer ${s.token}`;
+    const ticketRes = await http()
+      .post(`/gems/${gem.id}/media/upload-url`)
+      .set("authorization", auth)
+      .send({ type: "photo", mime: "image/png", sizeBytes: 8 });
+    const { ticket } = ticketRes.body as { ticket: { mediaId: string; url: string } };
+    const put = (body: string) =>
+      http().put(pathOf(ticket.url)).set("content-type", "text/html").send(body).expect(200);
+    const complete = () =>
+      http()
+        .post(`/gems/${gem.id}/media/${ticket.mediaId}/complete`)
+        .set("authorization", auth)
+        .expect(201);
+
+    await put("original");
+    await http().get(pathOf(ticket.url)).expect(404); // staged files are never served
+    const { media } = (await complete()).body as { media: { url: string } };
+    await put("swapped!");
+    await complete();
+
+    const res = await http().get(pathOf(media.url)).buffer(true).parse(binaryParser).expect(200);
+    expect(res.headers["content-type"]).toContain("image/png");
+    expect((res.body as Buffer).toString()).toBe("original");
+  });
+
   it("a certificate object is not reachable raw, but is via its signed URL", async () => {
     const s = await seller();
     const gem = await insertGem(api.db, s.id, { status: "active" });

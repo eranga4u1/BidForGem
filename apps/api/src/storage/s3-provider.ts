@@ -1,12 +1,17 @@
 import {
+  CopyObjectCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
+  S3ServiceException,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type {
   DeleteRequest,
+  PromoteUploadRequest,
+  PromoteUploadResult,
   ReadUrlRequest,
   StorageProvider,
   StorageVisibility,
@@ -32,8 +37,9 @@ export interface S3StorageConfig {
 /**
  * S3-compatible storage (targeting Cloudflare R2 via the S3 API).
  *
- * Uploads are presigned PUTs with a pinned Content-Type, so the client cannot
- * change the MIME type. Certificates live in a separate private bucket and are
+ * A presigned PUT can't enforce size or Content-Type, so clients upload to a
+ * staging key and `promoteUpload` checks and copies the file to its final key,
+ * setting the Content-Type itself. Certificates live in a separate private bucket and are
  * only ever reachable through short-lived signed GET URLs.
  */
 export function createS3Storage(config: S3StorageConfig): StorageProvider {
@@ -69,6 +75,32 @@ export function createS3Storage(config: S3StorageConfig): StorageProvider {
     getReadUrl(req: ReadUrlRequest): Promise<string> {
       const command = new GetObjectCommand({ Bucket: bucketFor(req.visibility), Key: req.key });
       return getSignedUrl(client, command, { expiresIn: req.expiresInSeconds });
+    },
+
+    async promoteUpload(req: PromoteUploadRequest): Promise<PromoteUploadResult> {
+      const Bucket = bucketFor(req.visibility);
+      try {
+        const head = await client.send(new HeadObjectCommand({ Bucket, Key: req.from }));
+        const sizeBytes = head.ContentLength ?? 0;
+        if (sizeBytes === 0 || !head.ETag) return { ok: false, reason: "MISSING" };
+        if (sizeBytes > req.maxSizeBytes) return { ok: false, reason: "TOO_LARGE" };
+        await client.send(
+          new CopyObjectCommand({
+            Bucket,
+            Key: req.to,
+            CopySource: `${Bucket}/${req.from}`,
+            // Fails if the client replaced the file after it was measured.
+            CopySourceIfMatch: head.ETag,
+            MetadataDirective: "REPLACE",
+            ContentType: req.contentType,
+          }),
+        );
+        return { ok: true, sizeBytes };
+      } catch (err) {
+        const status = err instanceof S3ServiceException ? err.$metadata.httpStatusCode : undefined;
+        if (status === 404 || status === 412) return { ok: false, reason: "MISSING" };
+        throw err;
+      }
     },
 
     async delete(req: DeleteRequest): Promise<void> {

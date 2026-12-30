@@ -7,3 +7,5 @@ The API applies migrations before accepting traffic. Run one migration-capable p
 Payment, regulated verification and international export require confirmed external arrangements. See INTEGRATION_REQUIREMENTS.md.
 
 Email verification uses the existing EMAIL_ENABLED, EMAIL_API_KEY, EMAIL_FROM and APP_BASE_URL settings. Configure APP_BASE_URL to the HTTPS web origin and validate receipt and confirmation with a designated test email account.
+
+Clients upload media to the `uploads/` prefix; the API checks each file and copies it to its final key on completion. The storage credentials therefore need object read, write and delete access on both buckets. Add a lifecycle rule to both buckets that deletes `uploads/` objects after one day, to clear abandoned uploads.

@@ -21,6 +21,7 @@ import {
   isGemLocked,
   loadGem,
   loadVisibleGem,
+  lockGemForChange,
   readyMedia,
   type Db,
 } from "./access.js";
@@ -199,14 +200,7 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
 
       return db.transaction(async (tx): Promise<UpdateGemResult> => {
         const price = input.auctionPrice;
-        // Use the same auction row lock as bidding and closing, before locking the
-        // gem, so an edit can't slip in alongside the first bid.
-        const openAuctions = await tx
-          .select()
-          .from(auctions)
-          .where(and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])))
-          .for("update");
-        const [gem] = await tx.select().from(gems).where(eq(gems.id, gemId)).for("update");
+        const { gem, openAuctions } = await lockGemForChange(tx, gemId);
         if (!gem || isDeleted(gem)) return { ok: false, reason: "NOT_FOUND" };
         if (gem.sellerId !== sellerId) return { ok: false, reason: "FORBIDDEN" };
 
@@ -260,12 +254,7 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
     async remove(sellerId, gemId) {
       return db.transaction(async (tx): Promise<DeleteGemResult> => {
         // Wait for any bid/extension or close before deciding whether the deadline passed.
-        await tx
-          .select({ id: auctions.id })
-          .from(auctions)
-          .where(and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])))
-          .for("update");
-        const [gem] = await tx.select().from(gems).where(eq(gems.id, gemId)).for("update");
+        const { gem } = await lockGemForChange(tx, gemId);
         if (!gem) return { ok: false, reason: "NOT_FOUND" };
         if (gem.sellerId !== sellerId) return { ok: false, reason: "FORBIDDEN" };
         if (isDeleted(gem)) return { ok: true };
