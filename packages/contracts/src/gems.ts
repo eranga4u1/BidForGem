@@ -51,7 +51,11 @@ export const createGemInputSchema = z.object({
 });
 export type CreateGemInput = z.infer<typeof createGemInputSchema>;
 
-export const updateGemInputSchema = createGemInputSchema.partial();
+export const updateGemInputSchema = createGemInputSchema.partial().extend({
+  auctionPrice: z
+    .object({ auctionId: z.uuid(), startPrice: z.number().int().nonnegative() })
+    .optional(),
+});
 export type UpdateGemInput = z.infer<typeof updateGemInputSchema>;
 
 export const gemFilterSchema = z.object({
@@ -129,6 +133,16 @@ export type GemSeller = z.infer<typeof gemSellerSchema>;
  * API mid-deploy, and clients then simply omit the seller card.
  */
 export const publicGemDetailSchema = publicGemSchema.extend({
+  openAuction: z
+    .object({
+      id: z.uuid(),
+      startPrice: z.number().int(),
+      currency: z.string(),
+      hasBids: z.boolean(),
+      endAt: z.coerce.date(),
+    })
+    .nullable()
+    .optional(),
   seller: gemSellerSchema.nullable().default(null),
 });
 export type PublicGemDetail = z.infer<typeof publicGemDetailSchema>;

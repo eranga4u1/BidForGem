@@ -20,12 +20,14 @@ import {
   postingFeeSettingsResponseSchema,
   okResponseSchema,
   errorEnvelopeSchema,
+  mobileVersionSchema,
   type AuthSessionResponse,
   type AuthTokens,
   type BidHistoryItem,
   type GoogleChallengePurpose,
   type GoogleCredential,
   type LinkGoogleInput,
+  type MobileVersion,
   type MyBid,
   type MyListing,
   type PostingFeeSettings,
@@ -153,6 +155,8 @@ export interface GemApiClient {
   sellerVerification: {
     me(opts?: RequestOptions): Promise<SellerVerificationStatus>;
   };
+  /** Latest and oldest supported Android app versions. */
+  mobileVersion(opts?: RequestOptions): Promise<MobileVersion>;
 }
 
 interface RequestSpec<T> {
@@ -307,6 +311,8 @@ export function createGemApiClient(options: GemApiClientOptions): GemApiClient {
   return {
     getAccessToken: () => accessToken,
     hasRefreshToken: async () => (await storage.getRefreshToken()) !== null,
+    mobileVersion: (opts) =>
+      request({ path: "/mobile-version", schema: mobileVersionSchema, signal: opts?.signal }),
 
     auth: {
       register: (input, opts) =>

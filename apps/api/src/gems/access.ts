@@ -1,7 +1,7 @@
 import { and, eq, exists, inArray, isNull, ne, notExists, or, type SQL } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { Schema } from "../db/client.js";
-import { auctions, bids, gems, media, type Gem, type Media } from "../db/schema.js";
+import { auctions, bids, gems, media, type Auction, type Gem, type Media } from "../db/schema.js";
 
 export type Db = PgDatabase<PgQueryResultHKT, Schema>;
 
@@ -15,7 +15,11 @@ export function isDeleted(gem: Gem): boolean {
   return gem.deletedAt !== null;
 }
 
-/** An unsold listing is private until it has a replacement auction. */
+/**
+ * An unsold listing is private until it has a replacement auction. A deleted
+ * listing is hidden from everyone except the buyer who won it, who keeps it as
+ * their record of the purchase.
+ */
 export function gemVisibleTo(db: Db, viewerId: string | null): SQL | undefined {
   const endedUnsold = db
     .select({ id: auctions.id })
@@ -31,9 +35,14 @@ export function gemVisibleTo(db: Db, viewerId: string | null): SQL | undefined {
     ne(gems.status, "draft"),
     or(notExists(endedUnsold), exists(publiclyListed)),
   );
-  return and(
-    isNull(gems.deletedAt),
-    viewerId ? or(eq(gems.sellerId, viewerId), publicListing) : publicListing,
+  if (!viewerId) return and(isNull(gems.deletedAt), publicListing);
+  const wonByViewer = db
+    .select({ id: auctions.id })
+    .from(auctions)
+    .where(and(eq(auctions.gemId, gems.id), eq(auctions.winnerId, viewerId)));
+  return or(
+    and(isNull(gems.deletedAt), or(eq(gems.sellerId, viewerId), publicListing)),
+    exists(wonByViewer),
   );
 }
 
@@ -55,27 +64,41 @@ export function readyMedia(db: Db, gemId: string): Promise<Media[]> {
   return db
     .select()
     .from(media)
-    .where(and(eq(media.gemId, gemId), eq(media.status, "ready")));
+    .where(and(eq(media.gemId, gemId), eq(media.status, "ready")))
+    .orderBy(media.createdAt, media.id);
 }
 
 /**
- * A gem is "locked" once people can/do bid on it: it has a scheduled/active
- * auction, or any bid exists against one of its auctions. Locked gems must not
- * be edited, unpublished, or withdrawn — that would change what people bid on.
+ * True once anyone has bid on the gem's open or sold auction. From then on the
+ * seller must not change what was bid on. A listing that ended unsold unlocks,
+ * so it can be corrected before a repost.
  */
 export async function isGemLocked(db: Db, gemId: string): Promise<boolean> {
-  const liveAuction = await db
-    .select({ id: auctions.id })
-    .from(auctions)
-    .where(and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])))
-    .limit(1);
-  if (liveAuction.length > 0) return true;
-
-  const anyBid = await db
+  const [bid] = await db
     .select({ id: bids.id })
     .from(bids)
     .innerJoin(auctions, eq(auctions.id, bids.auctionId))
-    .where(eq(auctions.gemId, gemId))
+    .where(
+      and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active", "sold"])),
+    )
     .limit(1);
-  return anyBid.length > 0;
+  return bid !== undefined;
+}
+
+/**
+ * Lock a gem for a seller change. Takes the open auction's row lock first, the
+ * same one bidding and closing use, so the change can't slip in alongside a bid.
+ * Always lock in this order (auction, then gem) to avoid deadlocks.
+ */
+export async function lockGemForChange(
+  tx: Db,
+  gemId: string,
+): Promise<{ gem: Gem | null; openAuctions: Auction[] }> {
+  const openAuctions = await tx
+    .select()
+    .from(auctions)
+    .where(and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])))
+    .for("update");
+  const [gem] = await tx.select().from(gems).where(eq(gems.id, gemId)).for("update");
+  return { gem: gem ?? null, openAuctions };
 }

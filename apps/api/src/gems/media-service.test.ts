@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { media } from "../db/schema.js";
-import { insertGem, insertUser, makeTestDb, type AnyDb } from "../test/harness.js";
+import { bids, media } from "../db/schema.js";
+import { insertAuction, insertGem, insertUser, makeTestDb, type AnyDb } from "../test/harness.js";
 import { createMemoryStorage, type MemoryStorage } from "../storage/memory-provider.js";
 import { createGemsService } from "./gems-service.js";
 import { createMediaService, type MediaService } from "./media-service.js";
@@ -95,7 +95,7 @@ describe("MediaService", () => {
       });
       if (!res.ok) throw new Error("upload req failed");
       const [row] = await db.select().from(media).where(eq(media.id, res.ticket.mediaId));
-      expect(row?.storageKey).toBe(`gems/${gemId}/media/${res.ticket.mediaId}`);
+      expect(row?.storageKey).toBe(`uploads/gems/${gemId}/media/${res.ticket.mediaId}`);
       expect(row?.storageKey).not.toContain("passwd");
       expect(row?.storageKey).not.toContain("..");
     });
@@ -109,6 +109,66 @@ describe("MediaService", () => {
       }
       const thirteenth = await service.requestUpload(sellerId, gemId, PHOTO);
       expect(thirteenth).toEqual({ ok: false, reason: "MEDIA_LIMIT_REACHED" });
+    });
+  });
+
+  it("abandoned uploads release their slot after the URL expires", async () => {
+    const video = { type: "video", mime: "video/mp4", sizeBytes: 5_000_000 };
+    for (let i = 0; i < 3; i++) {
+      expect((await service.requestUpload(sellerId, gemId, video)).ok).toBe(true);
+    }
+    expect(await service.requestUpload(sellerId, gemId, video)).toMatchObject({
+      reason: "MEDIA_LIMIT_REACHED",
+    });
+    await db.update(media).set({ createdAt: new Date(Date.now() - 11 * 60_000) });
+    expect((await service.requestUpload(sellerId, gemId, video)).ok).toBe(true);
+  });
+
+  describe("untrusted uploads", () => {
+    const VIDEO = { type: "video" as const, mime: "video/mp4", sizeBytes: 5_000_000 };
+    const start = async (input: unknown = PHOTO): Promise<{ id: string; stagedKey: string }> => {
+      const res = await service.requestUpload(sellerId, gemId, input);
+      if (!res.ok) throw new Error(res.reason);
+      const [row] = await db.select().from(media).where(eq(media.id, res.ticket.mediaId));
+      return { id: res.ticket.mediaId, stagedKey: row!.storageKey };
+    };
+    const complete = (id: string): ReturnType<MediaService["completeUpload"]> =>
+      service.completeUpload(sellerId, gemId, id);
+
+    it("holds the limit when uploads are started in expired batches", async () => {
+      const first = [await start(VIDEO), await start(VIDEO), await start(VIDEO)];
+      await db.update(media).set({ createdAt: new Date(Date.now() - 11 * 60_000) });
+      const extra = await start(VIDEO);
+      for (const { id } of first) expect((await complete(id)).ok).toBe(true);
+      expect(await complete(extra.id)).toEqual({ ok: false, reason: "MEDIA_LIMIT_REACHED" });
+      expect(await db.$count(media)).toBe(3);
+      expect(storage.objects.size).toBe(3); // nothing left behind
+    });
+
+    it("rejects a file bigger than its limit, whatever size was claimed", async () => {
+      const { id, stagedKey } = await start();
+      storage.objects.get(stagedKey)!.sizeBytes = 11 * 1024 * 1024;
+      expect(await complete(id)).toEqual({ ok: false, reason: "FILE_TOO_LARGE" });
+      expect(await db.$count(media)).toBe(0);
+      expect(storage.objects.size).toBe(0);
+    });
+
+    it("does not complete an upload that never arrived", async () => {
+      const { id, stagedKey } = await start();
+      storage.objects.delete(stagedKey);
+      expect(await complete(id)).toEqual({ ok: false, reason: "UPLOAD_INCOMPLETE" });
+    });
+
+    it("ignores a re-upload after completion, even if completed again", async () => {
+      const { id, stagedKey } = await start();
+      const done = await complete(id);
+      const [row] = await db.select().from(media).where(eq(media.id, id));
+      expect(row!.storageKey).not.toBe(stagedKey);
+      const original = storage.objects.get(row!.storageKey);
+
+      storage.objects.set(stagedKey, { ...original!, sizeBytes: 999 }); // URL still works
+      expect(await complete(id)).toEqual(done);
+      expect(storage.objects.get(row!.storageKey)).toBe(original);
     });
   });
 
@@ -155,6 +215,18 @@ describe("MediaService", () => {
   });
 
   describe("delete", () => {
+    it("keeps completed media once bidding starts", async () => {
+      const req = await service.requestUpload(sellerId, gemId, PHOTO);
+      if (!req.ok) throw new Error("upload refused");
+      await service.completeUpload(sellerId, gemId, req.ticket.mediaId);
+      const auction = await insertAuction(db, gemId);
+      await db.insert(bids).values({ auctionId: auction.id, bidderId: otherId, amount: 2000 });
+      expect(await service.deleteMedia(sellerId, gemId, req.ticket.mediaId)).toEqual({
+        ok: false,
+        reason: "GEM_NOT_EDITABLE",
+      });
+    });
+
     it("removes the media row and object; non-owner is rejected", async () => {
       const req = await service.requestUpload(sellerId, gemId, PHOTO);
       if (!req.ok) throw new Error("upload req failed");

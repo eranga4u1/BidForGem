@@ -25,6 +25,7 @@ import { httpForReason } from "../common/error-envelope.js";
 import { unwrap } from "../common/respond.js";
 import type { NotificationDispatcher } from "../../notifications/dispatcher.js";
 import { AUCTIONS_SERVICE, DB, NOTIFICATION_DISPATCHER, RATE_LIMITER } from "../tokens.js";
+import { AuctionScheduler } from "./auction-scheduler.service.js";
 import { AuctionsGateway } from "./auctions.gateway.js";
 
 const BID_PER_USER = { limit: 30, windowMs: 60_000 };
@@ -36,6 +37,7 @@ export class AuctionsController {
     @Inject(AUCTIONS_SERVICE) private readonly auctions: AuctionsService,
     @Inject(DB) private readonly db: Db,
     @Inject(RATE_LIMITER) private readonly rateLimiter: RateLimiter,
+    @Inject(AuctionScheduler) private readonly scheduler: AuctionScheduler,
     @Inject(AuctionsGateway) private readonly gateway: AuctionsGateway,
     @Inject(NOTIFICATION_DISPATCHER) private readonly dispatcher: NotificationDispatcher,
   ) {}
@@ -43,7 +45,9 @@ export class AuctionsController {
   @Post()
   @UseGuards(AuthGuard)
   async create(@CurrentUser() user: PublicUser, @Body() body: unknown) {
-    return unwrap(await this.auctions.create(user.id, body));
+    const result = unwrap(await this.auctions.create(user.id, body));
+    this.scheduler.kick();
+    return result;
   }
 
   @Get()

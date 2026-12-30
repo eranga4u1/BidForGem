@@ -1,21 +1,24 @@
-import { DEFAULT_CURRENCY } from "@gem/contracts";
-import * as ImagePicker from "expo-image-picker";
+import { DEFAULT_CURRENCY, MEDIA_LIMITS } from "@gem/contracts";
 import { useRouter } from "expo-router";
-import { Image } from "expo-image";
-import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { useRef, useState } from "react";
+import { Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
+import { MediaTiles } from "@/components/MediaTiles";
 import { api, GemApiError } from "@/lib/api";
 import { AUCTION_DURATIONS } from "@/lib/auction-terms";
 import { useAuth } from "@/lib/auth";
-import { uploadGemPhoto, type PickedPhoto } from "@/lib/upload";
+import { countMedia, pickGemMedia, uploadGemMedia, type PickedMedia } from "@/lib/upload";
 import { radius, space, theme } from "@/lib/theme";
 
 export default function SellScreen(): React.ReactElement {
   const router = useRouter();
   const { user } = useAuth();
   const [needsContact, setNeedsContact] = useState(false);
-  const [photos, setPhotos] = useState<PickedPhoto[]>([]);
+  const [items, setItems] = useState<PickedMedia[]>([]);
+  // What already reached the server, so retrying resumes instead of duplicating.
+  const draft = useRef<{ gemId: string | null; published: boolean; uploaded: Map<string, string> }>(
+    { gemId: null, published: false, uploaded: new Map() },
+  );
   const [title, setTitle] = useState("");
   const [type, setType] = useState("");
   const [carat, setCarat] = useState("");
@@ -33,21 +36,29 @@ export default function SellScreen(): React.ReactElement {
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function pickPhotos(): Promise<void> {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ["images"],
-      allowsMultipleSelection: true,
-      selectionLimit: 12,
-      quality: 0.8,
-    });
-    if (result.canceled) return;
-    const picked: PickedPhoto[] = result.assets.map((a) => ({
-      uri: a.uri,
-      mime: a.mimeType ?? "image/jpeg",
-      sizeBytes: a.fileSize ?? 0,
-      ...(a.fileName ? { fileName: a.fileName } : {}),
-    }));
-    setPhotos((prev) => [...prev, ...picked].slice(0, 12));
+  async function pickMedia(): Promise<void> {
+    try {
+      const { items: picked, problem } = await pickGemMedia(countMedia(items));
+      setItems((prev) => [...prev, ...picked]);
+      setError(problem);
+    } catch {
+      setError("Couldn’t open your photo library. Please try again.");
+    }
+  }
+
+  /** Bring the draft's media in line with the picker, skipping what's already uploaded. */
+  async function syncMedia(gemId: string): Promise<void> {
+    const { uploaded } = draft.current;
+    for (const [uri, mediaId] of uploaded) {
+      if (items.some((m) => m.uri === uri)) continue;
+      await api.media.remove(gemId, mediaId);
+      uploaded.delete(uri);
+    }
+    for (const [i, item] of items.entries()) {
+      if (uploaded.has(item.uri)) continue;
+      setProgress(`Uploading ${item.type} (${i + 1} of ${items.length})…`);
+      uploaded.set(item.uri, await uploadGemMedia(gemId, item));
+    }
   }
 
   async function submit(): Promise<void> {
@@ -82,25 +93,29 @@ export default function SellScreen(): React.ReactElement {
     setError(null);
     setBusy(true);
     try {
-      setProgress("Creating listing…");
-      const gem = await api.gems.create({
+      setProgress("Saving listing…");
+      const details = {
         title: title.trim(),
         type: type.trim(),
         carat: caratNum,
-        ...(description.trim() ? { description: description.trim() } : {}),
-        ...(color.trim() ? { color: color.trim() } : {}),
-        ...(clarity.trim() ? { clarity: clarity.trim() } : {}),
-        ...(cut.trim() ? { cut: cut.trim() } : {}),
-        ...(origin.trim() ? { origin: origin.trim() } : {}),
-      });
+        description: description.trim(),
+        color: color.trim(),
+        clarity: clarity.trim(),
+        cut: cut.trim(),
+        origin: origin.trim(),
+      };
+      const gem = draft.current.gemId
+        ? await api.gems.update(draft.current.gemId, details)
+        : await api.gems.create(details);
+      draft.current.gemId = gem.id;
 
-      for (let i = 0; i < photos.length; i++) {
-        setProgress(`Uploading photo ${i + 1} of ${photos.length}…`);
-        await uploadGemPhoto(gem.id, photos[i]!);
+      await syncMedia(gem.id);
+
+      if (!draft.current.published) {
+        setProgress("Publishing…");
+        await api.gems.publish(gem.id);
+        draft.current.published = true;
       }
-
-      setProgress("Publishing…");
-      await api.gems.publish(gem.id);
 
       setProgress("Starting auction…");
       const auction = await api.auctions.create({
@@ -131,30 +146,17 @@ export default function SellScreen(): React.ReactElement {
       keyboardShouldPersistTaps="handled"
       bottomOffset={24}
     >
-      {/* Photos */}
-      <Text style={styles.section}>Photos</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: space.sm }}>
-        <View style={styles.photoRow}>
-          {photos.map((p, i) => (
-            <View key={`${p.uri}-${i}`} style={styles.thumb}>
-              <Image source={{ uri: p.uri }} style={styles.thumbImg} contentFit="cover" />
-              <Pressable
-                style={styles.thumbRemove}
-                onPress={() => setPhotos((prev) => prev.filter((_, idx) => idx !== i))}
-                hitSlop={8}
-              >
-                <Text style={styles.thumbRemoveText}>×</Text>
-              </Pressable>
-            </View>
-          ))}
-          {photos.length < 12 ? (
-            <Pressable style={styles.addTile} onPress={() => void pickPhotos()}>
-              <Text style={styles.addPlus}>＋</Text>
-              <Text style={styles.addLabel}>Add</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </ScrollView>
+      {/* Media */}
+      <Text style={styles.section}>Photos & videos</Text>
+      <Text style={styles.hint}>
+        Up to {MEDIA_LIMITS.photo} photos and {MEDIA_LIMITS.video} videos.
+      </Text>
+      <MediaTiles
+        items={items.map((m) => ({ key: m.uri, type: m.type, uri: m.uri }))}
+        onRemove={(uri) => setItems((prev) => prev.filter((m) => m.uri !== uri))}
+        onAdd={() => void pickMedia()}
+        disabled={busy}
+      />
 
       {/* Details */}
       <Text style={styles.section}>Gem details</Text>
@@ -319,41 +321,7 @@ const styles = StyleSheet.create({
     marginTop: space.lg,
     marginBottom: space.xs,
   },
-  photoRow: { flexDirection: "row", gap: space.sm, paddingBottom: space.sm },
-  thumb: {
-    width: 84,
-    height: 84,
-    borderRadius: radius.md,
-    overflow: "hidden",
-    backgroundColor: theme.bgElev,
-  },
-  thumbImg: { width: "100%", height: "100%" },
-  thumbRemove: {
-    position: "absolute",
-    top: 3,
-    right: 3,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: "rgba(0,0,0,0.6)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  thumbRemoveText: { color: "#fff", fontSize: 16, fontWeight: "800", lineHeight: 18 },
-  addTile: {
-    width: 84,
-    height: 84,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: theme.cardBorder,
-    borderStyle: "dashed",
-    backgroundColor: theme.bgElev,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 2,
-  },
-  addPlus: { color: theme.brand, fontSize: 22, fontWeight: "800" },
-  addLabel: { color: theme.muted, fontSize: 12 },
+  hint: { color: theme.muted, fontSize: 13 },
   row: { flexDirection: "row", gap: space.md },
   fieldWrap: { marginTop: space.md },
   label: { color: theme.muted, fontSize: 13, marginBottom: 5, marginTop: space.md },

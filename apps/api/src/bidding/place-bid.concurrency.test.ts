@@ -1,9 +1,13 @@
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runMigrations } from "../db/migrate.js";
-import { auctions, bids, gems, users } from "../db/schema.js";
+import { auctions, bids, gems, media, users } from "../db/schema.js";
 import { createPoolDatabase } from "../db/client.js";
 import { startRealPg, type RealPg } from "../test/real-pg.js";
+import { createGemsService } from "../gems/gems-service.js";
+import { createMediaService } from "../gems/media-service.js";
+import { createMemoryStorage } from "../storage/memory-provider.js";
+import { insertUser, insertGem, insertAuction } from "../test/harness.js";
 import { placeBid } from "./place-bid.js";
 
 /**
@@ -27,6 +31,110 @@ describe("placeBid concurrency (real PostgreSQL, multi-connection)", () => {
 
   afterAll(async () => {
     await real?.stop();
+  });
+
+  it("serializes a base-price increase against the first bid", async (ctx) => {
+    if (!real) {
+      ctx.skip();
+      return;
+    }
+    const { db } = real;
+    const seller = await insertUser(db);
+    const buyer = await insertUser(db);
+    const gem = await insertGem(db, seller.id);
+    const auction = await insertAuction(db, gem.id, { startPrice: 1000 });
+    const [edit, bid] = await Promise.all([
+      createGemsService({ db }).update(seller.id, gem.id, {
+        auctionPrice: { auctionId: auction.id, startPrice: 2000 },
+      }),
+      placeBid(db, { auctionId: auction.id, bidderId: buyer.id, amount: 1000 }),
+    ]);
+    const [stored] = await db.select().from(auctions).where(eq(auctions.id, auction.id));
+    if (edit.ok) {
+      expect(bid).toMatchObject({ ok: false, reason: "BID_TOO_LOW" });
+      expect(stored).toMatchObject({ startPrice: 2000, highestBid: null });
+    } else {
+      expect(edit.reason).toBe("AUCTION_HAS_BIDS");
+      expect(bid.ok).toBe(true);
+      expect(stored).toMatchObject({ startPrice: 1000, highestBid: 1000 });
+    }
+  });
+
+  it("won't remove media while the first bid is being placed", async (ctx) => {
+    if (!real) {
+      ctx.skip();
+      return;
+    }
+    const { db } = real;
+    const seller = await insertUser(db);
+    const buyer = await insertUser(db);
+    const gem = await insertGem(db, seller.id);
+    const auction = await insertAuction(db, gem.id);
+    const [photo] = await db
+      .insert(media)
+      .values({
+        gemId: gem.id,
+        type: "photo",
+        mime: "image/jpeg",
+        size: 1,
+        status: "ready",
+        storageKey: `race-${gem.id}`,
+      })
+      .returning();
+    const service = createMediaService({ db, storage: createMemoryStorage() });
+
+    // Hold an uncommitted first bid open; removal must wait for it, then refuse.
+    let removal: ReturnType<typeof service.deleteMedia> | undefined;
+    await db.transaction(async (tx) => {
+      const bid = await placeBid(tx, {
+        auctionId: auction.id,
+        bidderId: buyer.id,
+        amount: 1000,
+      });
+      expect(bid.ok).toBe(true);
+      removal = service.deleteMedia(seller.id, gem.id, photo!.id);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(await removal).toEqual({ ok: false, reason: "GEM_NOT_EDITABLE" });
+    expect(await db.$count(media, eq(media.id, photo!.id))).toBe(1);
+  });
+
+  it("keeps the media limit when uploads complete in parallel", async (ctx) => {
+    if (!real) {
+      ctx.skip();
+      return;
+    }
+    const { db } = real;
+    const seller = await insertUser(db);
+    const gem = await insertGem(db, seller.id);
+    const pending = await db
+      .insert(media)
+      .values(
+        Array.from({ length: 6 }, (_, i) => ({
+          gemId: gem.id,
+          type: "video" as const,
+          mime: "video/mp4",
+          size: 1,
+          storageKey: `uploads/${gem.id}/${i}`,
+        })),
+      )
+      .returning();
+    const storage = createMemoryStorage();
+    for (const row of pending) {
+      await storage.getUploadUrl({
+        key: row.storageKey,
+        contentType: row.mime,
+        maxSizeBytes: 1000,
+        visibility: "public",
+        expiresInSeconds: 60,
+      });
+    }
+    const service = createMediaService({ db, storage });
+    const results = await Promise.all(
+      pending.map((row) => service.completeUpload(seller.id, gem.id, row.id)),
+    );
+    expect(results.filter((r) => r.ok)).toHaveLength(3);
+    expect(await db.$count(media, eq(media.gemId, gem.id))).toBe(3);
   });
 
   it("N=10 simultaneous equal bids: exactly one wins, nine are BID_TOO_LOW", async (ctx) => {

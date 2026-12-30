@@ -10,7 +10,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { sellerRatingInputSchema, type PublicUser, type SellerRating } from "@gem/contracts";
-import { and, avg, count, eq } from "drizzle-orm";
+import { and, avg, count, eq, isNull, or } from "drizzle-orm";
 import type { AuctionsService } from "../../auctions/auctions-service.js";
 import { auctions, bids, gems, sellerRatings } from "../../db/schema.js";
 import type { Db } from "../../gems/access.js";
@@ -32,7 +32,12 @@ export class SellerRatingsController {
       .select({ sellerId: gems.sellerId })
       .from(auctions)
       .innerJoin(gems, eq(gems.id, auctions.gemId))
-      .where(eq(auctions.id, id));
+      .where(
+        and(
+          eq(auctions.id, id),
+          or(isNull(gems.deletedAt), user ? eq(auctions.winnerId, user.id) : undefined),
+        ),
+      );
     if (!row) throw httpForReason("NOT_FOUND");
     const bidderId =
       user !== null &&

@@ -181,6 +181,11 @@ export function AuctionRoom({
             </div>
           )}
 
+          {isSeller && (
+            <Link href={`/gems/${gem.id}/edit`} className="btn">
+              Manage listing
+            </Link>
+          )}
           <SellerRatingCard
             key={`${auction.id}:${auction.status}:${auction.bidCount}:${user?.id ?? ""}`}
             auctionId={auction.id}

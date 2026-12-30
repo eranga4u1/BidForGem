@@ -1,10 +1,10 @@
 import type { BidHistoryItem, GemSeller, PublicAuction, PublicGemDetail } from "@gem/contracts";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import { Linking, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { EmptyState } from "@/components/EmptyState";
-import { GemThumb } from "@/components/GemThumb";
+import { MediaCarousel } from "@/components/MediaCarousel";
 import { PulseDot } from "@/components/PulseDot";
 import { RepostAuctionForm } from "@/components/RepostAuctionForm";
 import { SellerRatingCard } from "@/components/SellerRatingCard";
@@ -50,9 +50,11 @@ export default function AuctionScreen(): React.ReactElement {
     }
   }, [id]);
 
-  useEffect(() => {
-    void sync();
-  }, [sync]);
+  useFocusEffect(
+    useCallback(() => {
+      void sync();
+    }, [sync]),
+  );
 
   useAuctionSocket(id ?? null, {
     token: tokens.access,
@@ -120,7 +122,6 @@ export default function AuctionScreen(): React.ReactElement {
   const minLabel = formatMoney(minNext, auction.currency);
   const isSeller = user?.id === gem.sellerId;
   const canRepost = isSeller && auction.status === "closed" && gem.status === "active";
-  const photo = gem.media.find((m) => m.type === "photo" && m.status === "ready" && m.url);
 
   async function placeBid(): Promise<void> {
     if (!auction) return;
@@ -154,7 +155,7 @@ export default function AuctionScreen(): React.ReactElement {
       bottomOffset={24}
     >
       <View style={styles.hero}>
-        <GemThumb uri={photo?.url} fill radius={radius.xl} diamond={104} />
+        <MediaCarousel media={gem.media} />
       </View>
 
       <View style={styles.titleRow}>
@@ -170,6 +171,11 @@ export default function AuctionScreen(): React.ReactElement {
       {gem.seller ? (
         <SellerCard seller={gem.seller} onSignIn={() => router.push("/login")} />
       ) : null}
+      {isSeller && (
+        <Pressable onPress={() => router.push(`/listings/${gem.id}`)}>
+          <Text style={{ color: theme.gold }}>Manage listing</Text>
+        </Pressable>
+      )}
       <SellerRatingCard
         key={`${auction.id}:${auction.status}:${auction.bidCount}:${user?.id ?? ""}`}
         auctionId={auction.id}

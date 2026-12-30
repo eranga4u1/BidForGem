@@ -1,4 +1,5 @@
 import {
+  amountInMinorUnits,
   AUCTION_MAX_DURATION_SECONDS,
   AUCTION_MIN_DURATION_SECONDS,
   type PublicAuction,
@@ -15,14 +16,6 @@ function amountForInput(minor: number): string {
   const fraction = minor % 100;
   const whole = (minor - fraction) / 100;
   return fraction === 0 ? String(whole) : `${whole}.${String(fraction).padStart(2, "0")}`;
-}
-
-function amountInMinorUnits(value: string): number | null {
-  const amount = value.trim().replace(",", ".");
-  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount)) return null;
-  const [whole = "", fraction = ""] = amount.split(".");
-  const minor = Number(whole + fraction.padEnd(2, "0"));
-  return Number.isSafeInteger(minor) ? minor : null;
 }
 
 export function RepostAuctionForm({

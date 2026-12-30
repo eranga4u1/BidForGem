@@ -1,5 +1,7 @@
 import type {
   DeleteRequest,
+  PromoteUploadRequest,
+  PromoteUploadResult,
   ReadUrlRequest,
   StorageProvider,
   StorageVisibility,
@@ -10,6 +12,8 @@ import type {
 export interface StoredObjectMeta {
   contentType: string;
   maxSizeBytes: number;
+  /** Pretend uploaded size; tests change it to simulate a dishonest client. */
+  sizeBytes: number;
   visibility: StorageVisibility;
 }
 
@@ -39,6 +43,7 @@ export function createMemoryStorage(options: MemoryStorageOptions = {}): MemoryS
       objects.set(req.key, {
         contentType: req.contentType,
         maxSizeBytes: req.maxSizeBytes,
+        sizeBytes: 1,
         visibility: req.visibility,
       });
       const expiresAt = new Date(Date.now() + req.expiresInSeconds * 1000);
@@ -62,6 +67,15 @@ export function createMemoryStorage(options: MemoryStorageOptions = {}): MemoryS
       return Promise.resolve(
         `${signBase}/signed/${encodeURIComponent(req.key)}?expires=${expires}&sig=${sig}`,
       );
+    },
+    promoteUpload(req: PromoteUploadRequest): Promise<PromoteUploadResult> {
+      const staged = objects.get(req.from);
+      if (!staged || staged.sizeBytes === 0)
+        return Promise.resolve({ ok: false, reason: "MISSING" });
+      if (staged.sizeBytes > req.maxSizeBytes)
+        return Promise.resolve({ ok: false, reason: "TOO_LARGE" });
+      objects.set(req.to, { ...staged, contentType: req.contentType });
+      return Promise.resolve({ ok: true, sizeBytes: staged.sizeBytes });
     },
     delete(req: DeleteRequest): Promise<void> {
       objects.delete(req.key);

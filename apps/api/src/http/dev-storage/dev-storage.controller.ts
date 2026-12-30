@@ -39,7 +39,8 @@ export class DevStorageController {
     @Res() res: Response,
   ): void {
     const local = asLocal(this.storage);
-    if (!local || !key) {
+    // Staged uploads are unverified, so they are never served.
+    if (!local || !key || key.startsWith("uploads/")) {
       res.status(404).json({ error: { code: "NOT_FOUND", message: "Not found." } });
       return;
     }

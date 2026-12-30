@@ -1,3 +1,4 @@
+import type { UpdateGemInput } from "@gem/contracts";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bids, gems } from "../db/schema.js";
@@ -124,30 +125,71 @@ describe("GemsService", () => {
     });
   });
 
-  describe("locked gems (bids / active auction)", () => {
-    it("cannot edit or delete a gem with an active auction", async () => {
+  describe("auction listing management", () => {
+    it("locks the price and gem details at the first bid but not the description", async () => {
       const gem = await insertGem(db, sellerId, { status: "active" });
-      await insertAuction(db, gem.id, { status: "active" });
-      expect(await service.update(sellerId, gem.id, { title: "Nope" })).toEqual({
-        ok: false,
-        reason: "GEM_NOT_EDITABLE",
+      const auction = await insertAuction(db, gem.id, { reservePrice: 8000 });
+      const price = (startPrice: number): UpdateGemInput => ({
+        auctionPrice: { auctionId: auction.id, startPrice },
       });
-      expect(await service.remove(sellerId, gem.id)).toEqual({
-        ok: false,
-        reason: "GEM_NOT_EDITABLE",
+      expect(await service.update(otherId, gem.id, price(2000))).toMatchObject({
+        reason: "FORBIDDEN",
       });
+      expect(await service.update(sellerId, gem.id, price(9000))).toMatchObject({
+        reason: "RESERVE_BELOW_START",
+      });
+      expect((await service.update(sellerId, gem.id, price(2000))).ok).toBe(true);
+      await db.insert(bids).values({ auctionId: auction.id, bidderId: otherId, amount: 2500 });
+      expect(
+        await service.update(sellerId, gem.id, { ...price(3000), title: "Rejected edit" }),
+      ).toMatchObject({ reason: "AUCTION_HAS_BIDS" });
+      expect(await service.get(sellerId, gem.id)).toMatchObject({
+        gem: { title: gem.title, openAuction: { hasBids: true, startPrice: 2000 } },
+      });
+      for (const change of [{ title: "Updated" }, { carat: 99 }, { origin: "Elsewhere" }]) {
+        expect(await service.update(sellerId, gem.id, change)).toMatchObject({
+          reason: "GEM_DETAILS_LOCKED",
+        });
+      }
+      // Resubmitting unchanged details with a new description is fine.
+      expect(
+        await service.update(sellerId, gem.id, { title: gem.title, description: "Clearer notes" }),
+      ).toMatchObject({ gem: { title: gem.title, description: "Clearer notes" } });
+      expect(await service.remove(sellerId, gem.id)).toMatchObject({ reason: "GEM_NOT_EDITABLE" });
     });
 
-    it("cannot edit a gem that has any bids", async () => {
-      const gem = await insertGem(db, sellerId, { status: "active" });
-      const auction = await insertAuction(db, gem.id, { status: "closed" });
-      const bidder = await insertUser(db);
-      await db.insert(bids).values({ auctionId: auction.id, bidderId: bidder.id, amount: 5000 });
-      expect(await service.update(sellerId, gem.id, { title: "Nope" })).toEqual({
-        ok: false,
-        reason: "GEM_NOT_EDITABLE",
-      });
+    it("unlocks details after an unsold auction but never after a sale", async () => {
+      for (const [status, expected] of [
+        ["closed", { ok: true }],
+        ["sold", { reason: "GEM_DETAILS_LOCKED" }],
+      ] as const) {
+        const gem = await insertGem(db, sellerId, { status: "active" });
+        const auction = await insertAuction(db, gem.id, { status });
+        await db.insert(bids).values({ auctionId: auction.id, bidderId: otherId, amount: 2000 });
+        expect(await service.update(sellerId, gem.id, { carat: 99 })).toMatchObject(expected);
+      }
     });
+
+    it.each(["sold", "closed", "active"] as const)(
+      "archives a %s auction after its deadline privately",
+      async (status) => {
+        const gem = await insertGem(db, sellerId, { status: "active" });
+        const auction = await insertAuction(db, gem.id, {
+          status,
+          endAt: new Date(Date.now() - 1000),
+        });
+        await db.insert(bids).values({ auctionId: auction.id, bidderId: otherId, amount: 2000 });
+        expect(await service.remove(sellerId, gem.id)).toEqual({ ok: true });
+        expect(await service.remove(sellerId, gem.id)).toEqual({ ok: true });
+        expect(await service.get(otherId, gem.id)).toMatchObject({ ok: false });
+        expect(await service.list({})).toMatchObject({ items: [] });
+        expect(await service.listMine(otherId, {})).toMatchObject({ items: [] });
+        const mine = await service.listMine(sellerId, {});
+        expect(mine).toMatchObject({ items: [{ gem: { id: gem.id } }] });
+        expect(mine.ok && mine.items[0]?.deletedAt).toBeInstanceOf(Date);
+        expect(await db.$count(bids, eq(bids.auctionId, auction.id))).toBe(1);
+      },
+    );
   });
 
   describe("list", () => {
