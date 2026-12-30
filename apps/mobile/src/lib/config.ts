@@ -5,4 +5,7 @@
  */
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? "https://bidforgem.onrender.com";
 export const SOCKET_URL = process.env.EXPO_PUBLIC_SOCKET_URL ?? API_URL;
+const ANDROID_PACKAGE = "com.bidforgem.app";
+export const PLAY_STORE_APP_URL = `market://details?id=${ANDROID_PACKAGE}`;
+export const PLAY_STORE_WEB_URL = `https://play.google.com/store/apps/details?id=${ANDROID_PACKAGE}`;
 export const PRIVACY_POLICY_URL = "https://bidforgem.com/privacy";

@@ -10,6 +10,7 @@ import { DatabaseModule } from "./database.module.js";
 import { DevStorageModule } from "./dev-storage/dev-storage.module.js";
 import { GemsModule } from "./gems/gems.module.js";
 import { HealthController } from "./health/health.controller.js";
+import { MobileVersionController } from "./mobile-version/mobile-version.controller.js";
 import { NotificationsModule } from "./notifications/notifications.module.js";
 
 @Module({
@@ -23,7 +24,7 @@ import { NotificationsModule } from "./notifications/notifications.module.js";
     AdminModule,
     DevStorageModule,
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, MobileVersionController],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
     { provide: APP_INTERCEPTOR, useClass: LoggingInterceptor },

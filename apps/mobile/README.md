@@ -58,3 +58,13 @@ npm i -g eas-cli
 eas build --platform android    # .aab for Google Play
 eas build --platform ios        # .ipa (needs an Apple Developer account)
 ```
+
+## Telling users about a new version
+
+From 1.0.7 (versionCode 15) the app checks `GET /mobile-version` on launch and
+shows an "Update available" prompt. After a release is fully rolled out on Google
+Play, set `MOBILE_LATEST_VERSION_CODE` on the API to its versionCode. Setting it
+earlier sends users to a store page without the update.
+
+Set `MOBILE_MIN_VERSION_CODE` only when older versions stop working with the API.
+Those users can't use the app until they update.
