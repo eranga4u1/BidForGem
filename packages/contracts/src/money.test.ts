@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addMoney, DEFAULT_CURRENCY, formatMoney, money } from "./money.js";
+import { amountInMinorUnits, addMoney, DEFAULT_CURRENCY, formatMoney, money } from "./money.js";
 
 describe("money", () => {
   it("constructs from integer minor units", () => {
@@ -47,5 +47,16 @@ describe("formatMoney", () => {
 
   it("makes LKR the marketplace currency", () => {
     expect(DEFAULT_CURRENCY).toBe("LKR");
+  });
+});
+
+describe("listing price input", () => {
+  it("preserves cents and rejects amounts that would need rounding", () => {
+    expect(amountInMinorUnits("1250.01")).toBe(125001);
+    expect(amountInMinorUnits("0,05")).toBe(5);
+    expect(amountInMinorUnits("0")).toBe(0);
+    for (const invalid of ["", "1.001", "-0.01", "1e3", "9007199254740992"]) {
+      expect(amountInMinorUnits(invalid)).toBeNull();
+    }
   });
 });

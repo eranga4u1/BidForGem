@@ -4,6 +4,8 @@ import { runMigrations } from "../db/migrate.js";
 import { auctions, bids, gems, users } from "../db/schema.js";
 import { createPoolDatabase } from "../db/client.js";
 import { startRealPg, type RealPg } from "../test/real-pg.js";
+import { createGemsService } from "../gems/gems-service.js";
+import { insertUser, insertGem, insertAuction } from "../test/harness.js";
 import { placeBid } from "./place-bid.js";
 
 /**
@@ -27,6 +29,33 @@ describe("placeBid concurrency (real PostgreSQL, multi-connection)", () => {
 
   afterAll(async () => {
     await real?.stop();
+  });
+
+  it("serializes a base-price increase against the first bid", async (ctx) => {
+    if (!real) {
+      ctx.skip();
+      return;
+    }
+    const { db } = real;
+    const seller = await insertUser(db);
+    const buyer = await insertUser(db);
+    const gem = await insertGem(db, seller.id);
+    const auction = await insertAuction(db, gem.id, { startPrice: 1000 });
+    const [edit, bid] = await Promise.all([
+      createGemsService({ db }).update(seller.id, gem.id, {
+        auctionPrice: { auctionId: auction.id, startPrice: 2000 },
+      }),
+      placeBid(db, { auctionId: auction.id, bidderId: buyer.id, amount: 1000 }),
+    ]);
+    const [stored] = await db.select().from(auctions).where(eq(auctions.id, auction.id));
+    if (edit.ok) {
+      expect(bid).toMatchObject({ ok: false, reason: "BID_TOO_LOW" });
+      expect(stored).toMatchObject({ startPrice: 2000, highestBid: null });
+    } else {
+      expect(edit.reason).toBe("AUCTION_HAS_BIDS");
+      expect(bid.ok).toBe(true);
+      expect(stored).toMatchObject({ startPrice: 1000, highestBid: 1000 });
+    }
   });
 
   it("N=10 simultaneous equal bids: exactly one wins, nine are BID_TOO_LOW", async (ctx) => {

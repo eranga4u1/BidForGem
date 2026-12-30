@@ -1,7 +1,7 @@
 import type { MyListing } from "@gem/contracts";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { Button, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { EmptyState } from "@/components/EmptyState";
 import { GemThumb } from "@/components/GemThumb";
 import { Skeleton } from "@/components/Skeleton";
@@ -18,21 +18,25 @@ const GEM_STATUS: Record<string, { label: string; color: string }> = {
 
 export default function MyListingsScreen(): React.ReactElement {
   const router = useRouter();
+  const [page, setPage] = useState(0);
+  const [hasNext, setHasNext] = useState(false);
   const [items, setItems] = useState<MyListing[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
 
   const load = useCallback(async () => {
     try {
-      const r = await api.gems.mine({ limit: 50 });
-      setItems(r.items);
+      const r = await api.gems.mine({ limit: 51, offset: page * 50 });
+      setItems(r.items.slice(0, 50));
+      setHasNext(r.items.length > 50);
       setState("ready");
     } catch {
       setState("error");
     }
-  }, []);
+  }, [page]);
 
   useFocusEffect(
     useCallback(() => {
+      setState("loading");
       void load();
     }, [load]),
   );
@@ -69,6 +73,12 @@ export default function MyListingsScreen(): React.ReactElement {
       data={items}
       keyExtractor={(l) => l.gem.id}
       showsVerticalScrollIndicator={false}
+      ListFooterComponent={
+        <View style={{ gap: space.sm }}>
+          {page > 0 && <Button title="Previous listings" onPress={() => setPage(page - 1)} />}
+          {hasNext && <Button title="More listings" onPress={() => setPage(page + 1)} />}
+        </View>
+      }
       ListEmptyComponent={
         <EmptyState
           title="No listings yet"
@@ -77,40 +87,57 @@ export default function MyListingsScreen(): React.ReactElement {
           onAction={() => router.push("/sell")}
         />
       }
-      renderItem={({ item: { gem, auction } }) => {
+      renderItem={({ item: { gem, auction, deletedAt } }) => {
+        if (deletedAt)
+          return (
+            <View style={styles.row}>
+              <Text style={[styles.title, { flex: 1 }]}>{gem.title}</Text>
+              <Text style={styles.sub}>Deleted</Text>
+            </View>
+          );
         const photo = gem.media.find((m) => m.type === "photo" && m.status === "ready" && m.url);
         const st =
           auction?.status === "closed" && gem.status === "active"
             ? { label: "Unsold", color: theme.warn }
             : (GEM_STATUS[gem.status] ?? { label: gem.status, color: theme.faint });
         return (
-          <Pressable
-            style={({ pressed }) => [styles.row, pressed && styles.pressed]}
-            onPress={() => {
-              if (auction) router.push(`/auctions/${auction.id}`);
-            }}
-          >
-            <GemThumb uri={photo?.url ?? null} size={56} radius={radius.md} diamond={22} />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title} numberOfLines={1}>
-                {gem.title}
-              </Text>
-              <Text style={styles.sub} numberOfLines={1}>
-                {gem.type} · {gem.carat} ct
-                {auction ? ` · ${auction.bidCount} bid${auction.bidCount === 1 ? "" : "s"}` : ""}
-              </Text>
-            </View>
-            <View style={{ alignItems: "flex-end", gap: 4 }}>
-              <View style={[styles.badge, { backgroundColor: `${st.color}22` }]}>
-                <Text style={[styles.badgeText, { color: st.color }]}>{st.label}</Text>
-              </View>
-              {auction && auction.highestBid !== null ? (
-                <Text style={styles.amount}>
-                  {formatMoney(auction.highestBid, auction.currency)}
+          <View style={{ gap: 4 }}>
+            <Pressable
+              style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+              onPress={() => {
+                if (auction) router.push(`/auctions/${auction.id}`);
+                else router.push(`/listings/${gem.id}`);
+              }}
+            >
+              <GemThumb uri={photo?.url ?? null} size={56} radius={radius.md} diamond={22} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title} numberOfLines={1}>
+                  {gem.title}
                 </Text>
-              ) : null}
-            </View>
-          </Pressable>
+                <Text style={styles.sub} numberOfLines={1}>
+                  {gem.type} · {gem.carat} ct
+                  {auction ? ` · ${auction.bidCount} bid${auction.bidCount === 1 ? "" : "s"}` : ""}
+                </Text>
+              </View>
+              <View style={{ alignItems: "flex-end", gap: 4 }}>
+                <View style={[styles.badge, { backgroundColor: `${st.color}22` }]}>
+                  <Text style={[styles.badgeText, { color: st.color }]}>{st.label}</Text>
+                </View>
+                {auction && auction.highestBid !== null ? (
+                  <Text style={styles.amount}>
+                    {formatMoney(auction.highestBid, auction.currency)}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push(`/listings/${gem.id}`)}
+              style={{ padding: 8 }}
+            >
+              <Text style={{ color: theme.gold }}>Manage listing</Text>
+            </Pressable>
+          </View>
         );
       }}
     />

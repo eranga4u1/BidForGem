@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import type { Schema } from "../db/client.js";
 import { auctions, bids, gems, notifications, type Auction, type Bid } from "../db/schema.js";
@@ -51,17 +51,23 @@ export async function placeBid<T extends PgQueryResultHKT>(
       .select({
         auction: auctions,
         sellerId: gems.sellerId,
-        dbNow: sql<Date>`now()`,
       })
       .from(auctions)
       .innerJoin(gems, eq(gems.id, auctions.gemId))
-      .where(eq(auctions.id, auctionId))
+      .where(and(eq(auctions.id, auctionId), isNull(gems.deletedAt)))
       .for("update", { of: auctions });
 
     if (!row) return { ok: false, reason: "AUCTION_NOT_FOUND" };
 
     const auction = row.auction;
-    const now = new Date(row.dbNow);
+    // Recheck after acquiring the lock: a queued bid may have waited past the
+    // deadline or behind an owner deleting a just-expired listing.
+    const [current] = await tx
+      .select({ dbNow: sql<Date>`clock_timestamp()` })
+      .from(gems)
+      .where(and(eq(gems.id, auction.gemId), isNull(gems.deletedAt)));
+    if (!current) return { ok: false, reason: "AUCTION_NOT_FOUND" };
+    const now = new Date(current.dbNow);
 
     // 2. Auction must be active and within [start_at, end_at] per the DB clock.
     if (auction.status !== "active") return { ok: false, reason: "AUCTION_NOT_ACTIVE" };

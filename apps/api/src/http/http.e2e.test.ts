@@ -2,8 +2,9 @@ import "reflect-metadata";
 import { eq } from "drizzle-orm";
 import { io, type Socket } from "socket.io-client";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuctionExtendedEvent, BidPlacedEvent } from "@gem/contracts";
+import { AuctionScheduler } from "./auctions/auction-scheduler.service.js";
 import { closeAuction } from "../auctions/close-auction.js";
 import { auctions, bids, media } from "../db/schema.js";
 import { insertAuction, insertGem, type AuctionOverrides } from "../test/harness.js";
@@ -67,6 +68,95 @@ it("allows bidders to rate the seller and counts each bidder's edits once", asyn
     canRate: false,
     myScore: null,
   });
+});
+
+it("locks a listing at the first bid and keeps a deleted sale visible only to its winner", async () => {
+  const seller = await register();
+  const buyer = await register();
+  const loser = await register();
+  const gem = await insertGem(api.db, seller.id);
+  const auction = await insertAuction(api.db, gem.id);
+  const path = `/gems/${gem.id}`;
+  const owner = `Bearer ${seller.token}`;
+  const bidder = `Bearer ${buyer.token}`;
+  const auctionPrice = { auctionId: auction.id, startPrice: 2000 };
+  await http().patch(path).set("authorization", owner).send({ auctionPrice }).expect(200);
+  await bid(auction.id, buyer.token, 1500).expect(409);
+  await bid(auction.id, loser.token, 2000).expect(201);
+  await bid(auction.id, buyer.token, 5000).expect(201);
+  await http()
+    .patch(path)
+    .set("authorization", owner)
+    .send({ auctionPrice: { ...auctionPrice, startPrice: 3000 } })
+    .expect(409);
+  await http()
+    .patch(path)
+    .set("authorization", owner)
+    .send({ title: "Updated sapphire" })
+    .expect(409);
+  await http()
+    .patch(path)
+    .set("authorization", owner)
+    .send({ description: "Clearer notes" })
+    .expect(200);
+  await http().delete(path).set("authorization", owner).expect(409);
+  await api.db
+    .update(auctions)
+    .set({ endAt: new Date(Date.now() - 1000) })
+    .where(eq(auctions.id, auction.id));
+  expect(await closeAuction(api.db, auction.id)).toMatchObject({ ok: true, outcome: "sold" });
+  await http().delete(path).set("authorization", bidder).expect(403);
+  await http().delete(path).set("authorization", owner).expect(200);
+  await bid(auction.id, buyer.token, 9000).expect(404);
+  for (const url of [
+    path,
+    `/auctions/${auction.id}`,
+    `/auctions/${auction.id}/bids`,
+    `/auctions/${auction.id}/seller-rating`,
+  ]) {
+    await http().get(url).expect(404);
+    await http().get(url).set("authorization", `Bearer ${loser.token}`).expect(404);
+    await http().get(url).set("authorization", bidder).expect(200);
+  }
+  for (const url of ["/auctions/my-bids", "/notifications", "/gems/mine"]) {
+    const response = await http()
+      .get(url)
+      .set("authorization", `Bearer ${loser.token}`)
+      .expect(200);
+    expect(response.body).toMatchObject({ items: [] });
+  }
+  const won = await http().get("/auctions/my-bids").set("authorization", bidder).expect(200);
+  expect(won.body).toMatchObject({ items: [{ auctionId: auction.id, outcome: "won" }] });
+  const alerts = await http().get("/notifications").set("authorization", bidder).expect(200);
+  expect((alerts.body as { items: { type: string }[] }).items.map((n) => n.type)).toContain(
+    "AUCTION_WON",
+  );
+  const mine = await http().get("/gems/mine").set("authorization", owner).expect(200);
+  const { items } = mine.body as { items: { deletedAt: string | null; gem: { id: string } }[] };
+  expect(items.map((item) => item.gem.id)).toEqual([gem.id]);
+  expect(items[0]?.deletedAt).toBeTypeOf("string");
+});
+
+it("wakes the closing scheduler when a seller starts a short auction", async () => {
+  const seller = await register();
+  const gem = await insertGem(api.db, seller.id);
+  const kick = vi.spyOn(api.app.get(AuctionScheduler), "kick");
+  try {
+    await http()
+      .post("/auctions")
+      .set("authorization", `Bearer ${seller.token}`)
+      .send({
+        gemId: gem.id,
+        startPrice: 1000,
+        minIncrement: 100,
+        currency: "LKR",
+        durationSeconds: 60,
+      })
+      .expect(201);
+    expect(kick).toHaveBeenCalledTimes(1);
+  } finally {
+    kick.mockRestore();
+  }
 });
 
 interface Registered {

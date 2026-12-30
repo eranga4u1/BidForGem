@@ -33,6 +33,7 @@ export class AuctionScheduler implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private stopped = false;
   private cycling = false;
+  private recheck = false;
   /** Floor between wake-ups — avoids a hot loop when something is due right now. */
   private readonly minDelayMs = Number(process.env.AUCTION_CLOSE_MIN_DELAY_MS ?? 1_000);
   /**
@@ -70,7 +71,8 @@ export class AuctionScheduler implements OnModuleInit, OnModuleDestroy {
    */
   kick(): void {
     if (this.stopped || process.env.AUCTION_SCHEDULER_ENABLED !== "true") return;
-    void this.cycle();
+    if (this.cycling) this.recheck = true;
+    else void this.cycle();
   }
 
   /** Run one close pass, then sleep until the next one is due. Self-rescheduling. */
@@ -89,7 +91,9 @@ export class AuctionScheduler implements OnModuleInit, OnModuleDestroy {
       this.logger.error("scheduler cycle failed", err instanceof Error ? err.stack : String(err));
     } finally {
       this.cycling = false;
-      if (!this.stopped) this.timer = setTimeout(() => void this.cycle(), delay);
+      if (!this.stopped)
+        this.timer = setTimeout(() => void this.cycle(), this.recheck ? this.minDelayMs : delay);
+      this.recheck = false;
     }
   }
 

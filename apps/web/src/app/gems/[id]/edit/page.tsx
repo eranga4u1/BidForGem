@@ -1,9 +1,18 @@
 "use client";
 
-import { DEFAULT_CURRENCY, type MediaType, type PostingFee, type PublicGem } from "@gem/contracts";
+import {
+  amountInMinorUnits,
+  DEFAULT_CURRENCY,
+  MEDIA_RULES,
+  type MediaType,
+  type PostingFee,
+  type PublicGem,
+  type PublicGemDetail,
+} from "@gem/contracts";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAuctionSocket } from "@/lib/useAuctionSocket";
 import { api } from "@/lib/api";
 import { GemApiError, useAuth } from "@/lib/auth";
 import { formatMoney } from "@/lib/format";
@@ -15,13 +24,38 @@ type PublishState =
   | { kind: "needsContact" }
   | { kind: "error"; message: string };
 
+function WatchAuction({
+  auction,
+  onChange,
+}: {
+  auction: NonNullable<PublicGemDetail["openAuction"]>;
+  onChange: () => void;
+}): null {
+  useAuctionSocket(auction.id, { onSync: onChange, onBid: onChange, onClosed: onChange });
+  const end = auction.endAt.getTime();
+  useEffect(() => {
+    const remaining = end - Date.now();
+    if (remaining <= 0) return;
+    // Long auctions exceed the maximum delay supported by setTimeout.
+    let timeout: ReturnType<typeof setTimeout>;
+    function schedule(): void {
+      const delay = end - Date.now();
+      if (delay <= 0) onChange();
+      else timeout = setTimeout(schedule, Math.min(delay, 2147483647));
+    }
+    schedule();
+    return () => clearTimeout(timeout);
+  }, [end, onChange]);
+  return null;
+}
+
 export default function EditGemPage(): React.ReactElement {
   const params = useParams<{ id: string }>();
   const id = params.id;
   const router = useRouter();
   const { user, status } = useAuth();
 
-  const [gem, setGem] = useState<PublicGem | null>(null);
+  const [gem, setGem] = useState<PublicGemDetail | null>(null);
   const [pageState, setPageState] = useState<"loading" | "ready" | "error">("loading");
 
   const reload = useCallback(async () => {
@@ -29,6 +63,10 @@ export default function EditGemPage(): React.ReactElement {
     setGem(g);
     setPageState("ready");
   }, [id]);
+
+  const refreshAuction = useCallback(() => {
+    void reload().catch(() => undefined);
+  }, [reload]);
 
   useEffect(() => {
     // Wait for auth to resolve: a draft is only readable by its owner, and the
@@ -79,22 +117,33 @@ export default function EditGemPage(): React.ReactElement {
         </span>
       </div>
 
+      {gem.openAuction && <WatchAuction auction={gem.openAuction} onChange={refreshAuction} />}
       <PropertiesSection gem={gem} onSaved={reload} />
       <MediaSection gem={gem} onChanged={reload} />
       {gem.status === "draft" && <PublishSection gem={gem} onPublished={reload} />}
-      {gem.status === "active" && <StartAuctionSection gem={gem} />}
-      <DeleteSection gem={gem} onDeleted={() => router.push("/gems")} />
+      {gem.status === "active" && !gem.openAuction && <StartAuctionSection gem={gem} />}
+      {(!gem.openAuction || gem.openAuction.endAt.getTime() <= Date.now()) && (
+        <DeleteSection gem={gem} onDeleted={() => router.push("/listings")} />
+      )}
     </div>
   );
+}
+
+/** Matches the API: once someone has bid, only the description can change. */
+function detailsLocked(gem: PublicGemDetail): boolean {
+  return gem.status === "sold" || gem.openAuction?.hasBids === true;
 }
 
 function PropertiesSection({
   gem,
   onSaved,
 }: {
-  gem: PublicGem;
+  gem: PublicGemDetail;
   onSaved: () => Promise<void>;
 }): React.ReactElement {
+  const auction = gem.openAuction;
+  const locked = detailsLocked(gem);
+  const [price, setPrice] = useState(String((auction?.startPrice ?? 0) / 100));
   const [f, setF] = useState({
     title: gem.title,
     type: gem.type,
@@ -116,25 +165,45 @@ function PropertiesSection({
     setMsg(null);
     setBusy(true);
     try {
+      const canEditPrice = auction && !auction.hasBids && auction.endAt.getTime() > Date.now();
+      const startPrice = amountInMinorUnits(price);
+      if (canEditPrice && startPrice === null) {
+        setMsg({
+          kind: "error",
+          text: "Enter a non-negative base price with up to two decimal places.",
+        });
+        return;
+      }
       await api.gems.update(gem.id, {
-        title: f.title,
-        type: f.type,
-        carat: Number(f.carat),
-        color: f.color || undefined,
-        clarity: f.clarity || undefined,
-        cut: f.cut || undefined,
-        origin: f.origin || undefined,
-        description: f.description || undefined,
+        ...(canEditPrice && startPrice !== null && startPrice !== auction.startPrice
+          ? { auctionPrice: { auctionId: auction.id, startPrice } }
+          : {}),
+        ...(locked
+          ? {}
+          : {
+              title: f.title,
+              type: f.type,
+              carat: Number(f.carat),
+              color: f.color,
+              clarity: f.clarity,
+              cut: f.cut,
+              origin: f.origin,
+            }),
+        description: f.description,
       });
       await onSaved();
       setMsg({ kind: "success", text: "Saved." });
     } catch (err) {
+      if (
+        err instanceof GemApiError &&
+        (err.code === "AUCTION_HAS_BIDS" || err.code === "GEM_DETAILS_LOCKED")
+      ) {
+        setPrice(String((auction?.startPrice ?? 0) / 100));
+        await onSaved().catch(() => undefined);
+      }
       setMsg({
         kind: "error",
-        text:
-          err instanceof GemApiError && err.code === "GEM_NOT_EDITABLE"
-            ? "This listing is live (it has bids or an active auction) and can no longer be edited."
-            : "Could not save changes.",
+        text: err instanceof GemApiError ? err.message : "Could not save changes.",
       });
     } finally {
       setBusy(false);
@@ -144,38 +213,61 @@ function PropertiesSection({
   return (
     <form className="card" onSubmit={(e) => void save(e)}>
       <h3>Properties</h3>
+      {locked && (
+        <p className="hint">Bidding has started, so only the description can be edited.</p>
+      )}
+      {auction && (
+        <div className="field">
+          <label htmlFor="start-price">Base price ({auction.currency})</label>
+          <input
+            id="start-price"
+            type="number"
+            min="0"
+            step="0.01"
+            required
+            disabled={auction.hasBids || auction.endAt.getTime() <= Date.now()}
+            value={
+              auction.hasBids || auction.endAt.getTime() <= Date.now()
+                ? String(auction.startPrice / 100)
+                : price
+            }
+            onChange={(e) => setPrice(e.target.value)}
+          />
+          {auction.hasBids && <small>The base price is locked after the first bid.</small>}
+        </div>
+      )}
       <div className="field">
         <label>Title</label>
-        <input value={f.title} onChange={set("title")} />
+        <input value={f.title} onChange={set("title")} disabled={locked} />
       </div>
       <div className="grid-2">
         <div className="field">
           <label>Type</label>
-          <input value={f.type} onChange={set("type")} />
+          <input value={f.type} onChange={set("type")} disabled={locked} />
         </div>
         <div className="field">
           <label>Carat</label>
-          <input value={f.carat} onChange={set("carat")} inputMode="decimal" />
+          <input value={f.carat} onChange={set("carat")} disabled={locked} inputMode="decimal" />
         </div>
       </div>
       <div className="grid-2">
         <div className="field">
           <label>Color</label>
-          <input value={f.color} onChange={set("color")} />
+          <input value={f.color} onChange={set("color")} disabled={locked} />
         </div>
         <div className="field">
           <label>Clarity</label>
-          <input value={f.clarity} onChange={set("clarity")} />
+          <input value={f.clarity} onChange={set("clarity")} disabled={locked} />
         </div>
       </div>
       <div className="grid-2">
         <div className="field">
           <label>Cut</label>
-          <input value={f.cut} onChange={set("cut")} />
+          <input value={f.cut} onChange={set("cut")} disabled={locked} />
         </div>
         <div className="field">
           <label>Origin</label>
-          <input value={f.origin} onChange={set("origin")} />
+          <input value={f.origin} onChange={set("origin")} disabled={locked} />
         </div>
       </div>
       <div className="field">
@@ -198,34 +290,49 @@ function MediaSection({
   gem,
   onChanged,
 }: {
-  gem: PublicGem;
+  gem: PublicGemDetail;
   onChanged: () => Promise<void>;
 }): React.ReactElement {
   const fileRef = useRef<HTMLInputElement>(null);
   const [type, setType] = useState<MediaType>("photo");
   const [progress, setProgress] = useState<number | null>(null);
+  const [current, setCurrent] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const ready = gem.media.filter((m) => m.status === "ready");
 
-  async function onUpload(): Promise<void> {
-    const file = fileRef.current?.files?.[0];
-    if (!file) return;
-    setError(null);
-    setProgress(0);
+  async function uploadFile(file: File): Promise<void> {
+    const ticket = await api.media.requestUpload(gem.id, {
+      type,
+      mime: file.type,
+      sizeBytes: file.size,
+      filename: file.name,
+    });
     try {
-      const ticket = await api.media.requestUpload(gem.id, {
-        type,
-        mime: file.type,
-        sizeBytes: file.size,
-        filename: file.name,
-      });
       await uploadToStorage(ticket.url, file, file.type, setProgress);
       await api.media.complete(gem.id, ticket.mediaId);
-      if (fileRef.current) fileRef.current.value = "";
-      await onChanged();
     } catch (err) {
-      setError(
+      // Release the reserved slot so a retry doesn't run into the media limit.
+      await api.media.remove(gem.id, ticket.mediaId).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  async function onUpload(): Promise<void> {
+    const files = Array.from(fileRef.current?.files ?? []);
+    if (files.length === 0) return;
+    setError(null);
+    let failed = "";
+    try {
+      for (const [i, file] of files.entries()) {
+        failed = file.name;
+        setCurrent(files.length > 1 ? `${i + 1}/${files.length} ` : "");
+        setProgress(0);
+        await uploadFile(file);
+      }
+      if (fileRef.current) fileRef.current.value = "";
+    } catch (err) {
+      const reason =
         err instanceof GemApiError
           ? err.code === "UNSUPPORTED_MEDIA_TYPE"
             ? "That file type isn’t allowed for this media type."
@@ -234,9 +341,12 @@ function MediaSection({
               : err.code === "MEDIA_LIMIT_REACHED"
                 ? "You’ve reached the media limit for this type."
                 : err.message
-          : "Upload failed.",
-      );
+          : "Upload failed.";
+      setError(`${failed}: ${reason}`);
+      // Clear the selection: earlier files are saved and would upload twice.
+      if (fileRef.current) fileRef.current.value = "";
     } finally {
+      await onChanged().catch(() => undefined);
       setProgress(null);
     }
   }
@@ -267,27 +377,29 @@ function MediaSection({
                   {m.type}
                 </span>
               )}
-              <button
-                type="button"
-                onClick={() => void remove(m.id)}
-                title="Remove"
-                style={{
-                  position: "absolute",
-                  top: 2,
-                  right: 2,
-                  width: 18,
-                  height: 18,
-                  padding: 0,
-                  borderRadius: 6,
-                  background: "rgba(0,0,0,0.65)",
-                  border: "none",
-                  color: "white",
-                  cursor: "pointer",
-                  fontSize: 11,
-                }}
-              >
-                ✕
-              </button>
+              {!detailsLocked(gem) && (
+                <button
+                  type="button"
+                  onClick={() => void remove(m.id)}
+                  title="Remove"
+                  style={{
+                    position: "absolute",
+                    top: 2,
+                    right: 2,
+                    width: 18,
+                    height: 18,
+                    padding: 0,
+                    borderRadius: 6,
+                    background: "rgba(0,0,0,0.65)",
+                    border: "none",
+                    color: "white",
+                    cursor: "pointer",
+                    fontSize: 11,
+                  }}
+                >
+                  ✕
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -296,20 +408,30 @@ function MediaSection({
         <select
           value={type}
           onChange={(e) => setType(e.target.value as MediaType)}
+          disabled={progress !== null}
           style={{ width: "auto" }}
         >
           <option value="photo">Photo</option>
           <option value="video">Video</option>
           <option value="certificate">Certificate</option>
         </select>
-        <input ref={fileRef} type="file" style={{ width: "auto", flex: 1 }} />
+        <input
+          key={type}
+          ref={fileRef}
+          type="file"
+          multiple
+          accept={MEDIA_RULES[type].mimes.join(",")}
+          aria-label="Choose files"
+          disabled={progress !== null}
+          style={{ width: "auto", flex: 1 }}
+        />
         <button
           type="button"
           className="btn btn-sm"
           disabled={progress !== null}
           onClick={() => void onUpload()}
         >
-          {progress !== null ? `Uploading ${progress}%` : "Upload"}
+          {progress !== null ? `Uploading ${current}${progress}%` : "Upload"}
         </button>
       </div>
       {progress !== null && (
@@ -539,6 +661,7 @@ function DeleteSection({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function remove(): Promise<void> {
+    if (!window.confirm("Delete this listing? It will remain in your My listings history.")) return;
     setBusy(true);
     setError(null);
     try {
@@ -547,7 +670,7 @@ function DeleteSection({
     } catch (err) {
       setError(
         err instanceof GemApiError && err.code === "GEM_NOT_EDITABLE"
-          ? "A gem with bids or a live auction can’t be withdrawn."
+          ? "You can delete this listing once the auction ends."
           : "Could not delete.",
       );
       setBusy(false);

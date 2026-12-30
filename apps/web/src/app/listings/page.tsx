@@ -18,6 +18,8 @@ const GEM_STATUS: Record<string, { label: string; color: string }> = {
 export default function MyListingsPage(): React.ReactElement {
   const { status } = useAuth();
   const router = useRouter();
+  const [page, setPage] = useState(0);
+  const [hasNext, setHasNext] = useState(false);
   const [items, setItems] = useState<MyListing[]>([]);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
 
@@ -30,10 +32,11 @@ export default function MyListingsPage(): React.ReactElement {
     let active = true;
     setState("loading");
     api.gems
-      .mine({ limit: 50 })
+      .mine({ limit: 51, offset: page * 50 })
       .then((r) => {
         if (active) {
-          setItems(r.items);
+          setItems(r.items.slice(0, 50));
+          setHasNext(r.items.length > 50);
           setState("ready");
         }
       })
@@ -43,7 +46,7 @@ export default function MyListingsPage(): React.ReactElement {
     return () => {
       active = false;
     };
-  }, [status]);
+  }, [status, page]);
 
   if (status !== "authenticated") return <div className="center-page">Loading…</div>;
 
@@ -67,47 +70,70 @@ export default function MyListingsPage(): React.ReactElement {
         </div>
       ) : (
         <div className="stack" style={{ gap: 10, marginTop: 8 }}>
-          {items.map(({ gem, auction }) => {
+          {items.map(({ gem, auction, deletedAt }) => {
+            if (deletedAt)
+              return (
+                <div key={gem.id} className="card row between">
+                  <strong>{gem.title}</strong>
+                  <span className="pill">Deleted</span>
+                </div>
+              );
             const photo = gem.media.find(
               (m) => m.type === "photo" && m.status === "ready" && m.url,
             );
             const st = GEM_STATUS[gem.status] ?? { label: gem.status, color: "#9aa7ba" };
             return (
-              <Link
-                key={gem.id}
-                href={auction ? `/auctions/${auction.id}` : `/gems/${gem.id}`}
-                className="card row"
-                style={{ gap: 12, alignItems: "center", textDecoration: "none" }}
-              >
-                <div className="thumb-sm">
-                  {photo?.url ? (
-                    <img src={photo.url} alt="" />
-                  ) : (
-                    <span className="thumb-glyph">◈</span>
-                  )}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <strong>{gem.title}</strong>
-                  <div className="muted" style={{ fontSize: 13 }}>
-                    {gem.type} · {gem.carat} ct
-                    {auction
-                      ? ` · ${auction.bidCount} bid${auction.bidCount === 1 ? "" : "s"}`
-                      : ""}
+              <div key={gem.id} className="card stack">
+                <Link
+                  href={auction ? `/auctions/${auction.id}` : `/gems/${gem.id}`}
+                  className="row"
+                  style={{ gap: 12, alignItems: "center", textDecoration: "none" }}
+                >
+                  <div className="thumb-sm">
+                    {photo?.url ? (
+                      <img src={photo.url} alt="" />
+                    ) : (
+                      <span className="thumb-glyph">◈</span>
+                    )}
                   </div>
-                </div>
-                <div style={{ textAlign: "right" }}>
-                  <span className="pill" style={{ color: st.color, borderColor: st.color }}>
-                    {st.label}
-                  </span>
-                  {auction && auction.highestBid !== null ? (
-                    <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
-                      {formatMoney(auction.highestBid, auction.currency)}
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <strong>{gem.title}</strong>
+                    <div className="muted" style={{ fontSize: 13 }}>
+                      {gem.type} · {gem.carat} ct
+                      {auction
+                        ? ` · ${auction.bidCount} bid${auction.bidCount === 1 ? "" : "s"}`
+                        : ""}
                     </div>
-                  ) : null}
-                </div>
-              </Link>
+                  </div>
+                  <div style={{ textAlign: "right" }}>
+                    <span className="pill" style={{ color: st.color, borderColor: st.color }}>
+                      {st.label}
+                    </span>
+                    {auction && auction.highestBid !== null ? (
+                      <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                        {formatMoney(auction.highestBid, auction.currency)}
+                      </div>
+                    ) : null}
+                  </div>
+                </Link>
+                <Link href={`/gems/${gem.id}/edit`}>Manage listing</Link>
+              </div>
             );
           })}
+        </div>
+      )}
+      {state === "ready" && (
+        <div className="row">
+          {page > 0 && (
+            <button className="btn" onClick={() => setPage(page - 1)}>
+              Previous listings
+            </button>
+          )}
+          {hasNext && (
+            <button className="btn" onClick={() => setPage(page + 1)}>
+              More listings
+            </button>
+          )}
         </div>
       )}
     </div>

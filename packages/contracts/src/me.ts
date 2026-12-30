@@ -42,6 +42,7 @@ export type ListingAuction = z.infer<typeof listingAuctionSchema>;
 
 /** One row of "my listings": a gem the user owns plus its latest auction (if any). */
 export const myListingSchema = z.object({
+  deletedAt: z.coerce.date().nullable().optional(),
   gem: publicGemSchema,
   auction: listingAuctionSchema.nullable(),
 });

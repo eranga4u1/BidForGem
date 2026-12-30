@@ -1,7 +1,7 @@
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, isNotNull, ne, notExists, or, sql } from "drizzle-orm";
 import { notificationsQuerySchema, type PublicNotification } from "@gem/contracts";
 import type { ZodError } from "zod";
-import { notifications } from "../db/schema.js";
+import { auctions, gems, notifications } from "../db/schema.js";
 import type { Db } from "../gems/access.js";
 import { toPublicNotification } from "./mappers.js";
 
@@ -37,7 +37,25 @@ export function createNotificationsService(deps: NotificationsServiceDeps): Noti
       const rows = await db
         .select()
         .from(notifications)
-        .where(eq(notifications.userId, userId))
+        .where(
+          and(
+            eq(notifications.userId, userId),
+            // Hide links to deleted listings, except for the buyer who won.
+            notExists(
+              db
+                .select({ id: auctions.id })
+                .from(auctions)
+                .innerJoin(gems, eq(gems.id, auctions.gemId))
+                .where(
+                  and(
+                    isNotNull(gems.deletedAt),
+                    or(isNull(auctions.winnerId), ne(auctions.winnerId, userId)),
+                    sql`${auctions.id}::text = ${notifications.payload}->>'auctionId'`,
+                  ),
+                ),
+            ),
+          ),
+        )
         .orderBy(desc(notifications.createdAt))
         .limit(parsed.data.limit)
         .offset(parsed.data.offset);

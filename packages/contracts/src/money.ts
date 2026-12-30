@@ -72,3 +72,12 @@ export function addMoney(a: Money, b: Money): Money {
   }
   return { amount: (a.amount + b.amount) as MinorUnits, currency: a.currency };
 }
+
+/** Parse a non-negative decimal price without rounding away a fractional minor unit. */
+export function amountInMinorUnits(value: string): number | null {
+  const amount = value.trim().replace(",", ".");
+  if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(amount)) return null;
+  const [whole = "", fraction = ""] = amount.split(".");
+  const minor = Number(whole + fraction.padEnd(2, "0"));
+  return Number.isSafeInteger(minor) ? minor : null;
+}

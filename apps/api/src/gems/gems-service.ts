@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, gt, lte, sql } from "drizzle-orm";
 import {
   caratMilliFromCarat,
   createGemInputSchema,
@@ -28,6 +28,17 @@ import { toPublicGem } from "./mappers.js";
 
 type Issues = ZodError["issues"];
 
+/** What buyers bid on. Frozen once bidding starts; the description stays editable. */
+const BID_CRITICAL_FIELDS = [
+  "title",
+  "type",
+  "caratMilli",
+  "color",
+  "clarity",
+  "cut",
+  "origin",
+] as const;
+
 export type CreateGemResult =
   { ok: true; gem: PublicGem } | { ok: false; reason: "INVALID_INPUT"; issues: Issues };
 
@@ -36,7 +47,16 @@ export type GetGemResult = { ok: true; gem: PublicGemDetail } | { ok: false; rea
 export type UpdateGemResult =
   | { ok: true; gem: PublicGem }
   | { ok: false; reason: "INVALID_INPUT"; issues: Issues }
-  | { ok: false; reason: "NOT_FOUND" | "FORBIDDEN" | "GEM_NOT_EDITABLE" };
+  | {
+      ok: false;
+      reason:
+        | "NOT_FOUND"
+        | "FORBIDDEN"
+        | "GEM_NOT_EDITABLE"
+        | "GEM_DETAILS_LOCKED"
+        | "AUCTION_HAS_BIDS"
+        | "RESERVE_BELOW_START";
+    };
 
 export type DeleteGemResult =
   { ok: true } | { ok: false; reason: "NOT_FOUND" | "FORBIDDEN" | "GEM_NOT_EDITABLE" };
@@ -137,9 +157,28 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
         readyMedia(db, gemId),
         loadSeller(gem.sellerId),
       ]);
+      const [openAuction] =
+        viewerId === gem.sellerId
+          ? await db
+              .select({
+                id: auctions.id,
+                currency: auctions.currency,
+                startPrice: auctions.startPrice,
+                endAt: auctions.endAt,
+                hasBids: sql<boolean>`count(${bids.id}) > 0`,
+              })
+              .from(auctions)
+              .leftJoin(bids, eq(bids.auctionId, auctions.id))
+              .where(
+                and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])),
+              )
+              .groupBy(auctions.id)
+              .limit(1)
+          : [];
       return {
         ok: true,
         gem: {
+          ...(viewerId === gem.sellerId ? { openAuction: openAuction ?? null } : {}),
           ...toPublicGem(gem, mediaRows),
           seller: {
             name: seller?.name ?? "Unknown seller",
@@ -158,39 +197,90 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
         return { ok: false, reason: "INVALID_INPUT", issues: parsed.error.issues };
       const input = parsed.data;
 
-      const gem = await loadGem(db, gemId);
-      if (!gem || isDeleted(gem)) return { ok: false, reason: "NOT_FOUND" };
-      if (gem.sellerId !== sellerId) return { ok: false, reason: "FORBIDDEN" };
-      if (await isGemLocked(db, gemId)) return { ok: false, reason: "GEM_NOT_EDITABLE" };
+      return db.transaction(async (tx): Promise<UpdateGemResult> => {
+        const price = input.auctionPrice;
+        // Use the same auction row lock as bidding and closing, before locking the
+        // gem, so an edit can't slip in alongside the first bid.
+        const openAuctions = await tx
+          .select()
+          .from(auctions)
+          .where(and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])))
+          .for("update");
+        const [gem] = await tx.select().from(gems).where(eq(gems.id, gemId)).for("update");
+        if (!gem || isDeleted(gem)) return { ok: false, reason: "NOT_FOUND" };
+        if (gem.sellerId !== sellerId) return { ok: false, reason: "FORBIDDEN" };
 
-      const patch: Partial<typeof gems.$inferInsert> = {};
-      if (input.title !== undefined) patch.title = input.title;
-      if (input.description !== undefined) patch.description = input.description;
-      if (input.type !== undefined) patch.type = input.type;
-      if (input.carat !== undefined) patch.caratMilli = caratMilliFromCarat(input.carat);
-      if (input.color !== undefined) patch.color = input.color;
-      if (input.clarity !== undefined) patch.clarity = input.clarity;
-      if (input.cut !== undefined) patch.cut = input.cut;
-      if (input.origin !== undefined) patch.origin = input.origin;
+        const auction = openAuctions.find((a) => a.id === price?.auctionId);
+        if (price) {
+          if (!auction) return { ok: false, reason: "GEM_NOT_EDITABLE" };
+          if (await tx.$count(bids, eq(bids.auctionId, auction.id)))
+            return { ok: false, reason: "AUCTION_HAS_BIDS" };
+          if (auction.reservePrice !== null && price.startPrice > auction.reservePrice)
+            return { ok: false, reason: "RESERVE_BELOW_START" };
+        }
 
-      const [updated] =
-        Object.keys(patch).length > 0
-          ? await db.update(gems).set(patch).where(eq(gems.id, gemId)).returning()
-          : [gem];
-      if (!updated) throw new Error("Gem update returned no row");
-      const mediaRows = await readyMedia(db, gemId);
-      return { ok: true, gem: toPublicGem(updated, mediaRows) };
+        const patch: Partial<typeof gems.$inferInsert> = {};
+        if (input.title !== undefined) patch.title = input.title;
+        if (input.description !== undefined) patch.description = input.description;
+        if (input.type !== undefined) patch.type = input.type;
+        if (input.carat !== undefined) patch.caratMilli = caratMilliFromCarat(input.carat);
+        if (input.color !== undefined) patch.color = input.color;
+        if (input.clarity !== undefined) patch.clarity = input.clarity;
+        if (input.cut !== undefined) patch.cut = input.cut;
+        if (input.origin !== undefined) patch.origin = input.origin;
+
+        // Clients submit the whole form, so only an actual change counts.
+        const changesDetails = BID_CRITICAL_FIELDS.some(
+          (field) => patch[field] !== undefined && patch[field] !== (gem[field] ?? ""),
+        );
+        if (changesDetails && (await isGemLocked(tx, gemId)))
+          return { ok: false, reason: "GEM_DETAILS_LOCKED" };
+
+        if (price) {
+          const repriced = await tx
+            .update(auctions)
+            .set({ startPrice: price.startPrice })
+            .where(
+              and(eq(auctions.id, price.auctionId), gt(auctions.endAt, sql`clock_timestamp()`)),
+            )
+            .returning({ id: auctions.id });
+          if (!repriced.length) return { ok: false, reason: "GEM_NOT_EDITABLE" };
+        }
+
+        const [updated] =
+          Object.keys(patch).length > 0
+            ? await tx.update(gems).set(patch).where(eq(gems.id, gemId)).returning()
+            : [gem];
+        if (!updated) throw new Error("Gem update returned no row");
+        const mediaRows = await readyMedia(tx, gemId);
+        return { ok: true, gem: toPublicGem(updated, mediaRows) };
+      });
     },
 
     async remove(sellerId, gemId) {
-      const gem = await loadGem(db, gemId);
-      if (!gem || isDeleted(gem)) return { ok: false, reason: "NOT_FOUND" };
-      if (gem.sellerId !== sellerId) return { ok: false, reason: "FORBIDDEN" };
-      if (await isGemLocked(db, gemId)) return { ok: false, reason: "GEM_NOT_EDITABLE" };
-
-      // Soft-delete: never hard-delete a gem that auctions/bids may reference.
-      await db.update(gems).set({ deletedAt: now() }).where(eq(gems.id, gemId));
-      return { ok: true };
+      return db.transaction(async (tx): Promise<DeleteGemResult> => {
+        // Wait for any bid/extension or close before deciding whether the deadline passed.
+        await tx
+          .select({ id: auctions.id })
+          .from(auctions)
+          .where(and(eq(auctions.gemId, gemId), inArray(auctions.status, ["scheduled", "active"])))
+          .for("update");
+        const [gem] = await tx.select().from(gems).where(eq(gems.id, gemId)).for("update");
+        if (!gem) return { ok: false, reason: "NOT_FOUND" };
+        if (gem.sellerId !== sellerId) return { ok: false, reason: "FORBIDDEN" };
+        if (isDeleted(gem)) return { ok: true };
+        const open = await tx.$count(
+          auctions,
+          and(
+            eq(auctions.gemId, gemId),
+            inArray(auctions.status, ["scheduled", "active"]),
+            gt(auctions.endAt, sql`clock_timestamp()`),
+          ),
+        );
+        if (open) return { ok: false, reason: "GEM_NOT_EDITABLE" };
+        await tx.update(gems).set({ deletedAt: now() }).where(eq(gems.id, gemId));
+        return { ok: true };
+      });
     },
 
     async publish(sellerId, gemId) {
@@ -286,8 +376,8 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
       const rows = await db
         .select()
         .from(gems)
-        .where(and(eq(gems.sellerId, sellerId), isNull(gems.deletedAt)))
-        .orderBy(desc(gems.createdAt))
+        .where(eq(gems.sellerId, sellerId))
+        .orderBy(desc(gems.createdAt), desc(gems.id))
         .limit(f.limit)
         .offset(f.offset);
 
@@ -344,6 +434,7 @@ export function createGemsService(deps: GemsServiceDeps): GemsService {
       }
 
       const items: MyListing[] = rows.map((r) => ({
+        deletedAt: r.deletedAt,
         gem: toPublicGem(r, mediaByGem.get(r.id) ?? []),
         auction: auctionByGem.get(r.id) ?? null,
       }));
